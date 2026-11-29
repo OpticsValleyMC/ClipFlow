@@ -1,6 +1,8 @@
 # ClipFlow 1.1.0.0 最终验收
 
-日期：2026-10-31。作者：OpticsValley。当前验收环境为 Windows 11 x64；最低系统为 Windows 10 2004 / build 19041。
+本文供测试和发布人员查阅，记录 1.1.0.0 的验收结果和未覆盖范围。
+
+日期：2026-10-31。作者：OpticsValley。本次验收使用 Windows 11 x64，最低支持系统为 Windows 10 2004 / build 19041。
 
 ## 本轮功能
 
@@ -33,15 +35,15 @@
 运行命令：
 
 ```powershell
-./scripts/Test.ps1 -Integration -BuildOutputDirectory artifacts/full-debug
-./scripts/Test.ps1 -Integration -LegacyChrome -BuildOutputDirectory artifacts/full-debug
-./scripts/Test-QuickFeatures.ps1 -SkipBuild -BuildOutputDirectory artifacts/full-debug
-./scripts/Test-TitleBar.ps1 -BuildOutputDirectory artifacts/full-debug
-./scripts/Test-TitleBar.ps1 -LegacyChrome -BuildOutputDirectory artifacts/full-debug
-./scripts/Test-PackagedStartup.ps1
+./scripts/Test.ps1 -Integration -AllowDesktopInteraction -BuildOutputDirectory artifacts/full-debug
+./scripts/Test.ps1 -Integration -LegacyChrome -AllowDesktopInteraction -BuildOutputDirectory artifacts/full-debug
+./scripts/Test-QuickFeatures.ps1 -AllowDesktopInteraction -SkipBuild -BuildOutputDirectory artifacts/full-debug
+./scripts/Test-TitleBar.ps1 -AllowDesktopInteraction -CaptureDesktopScreenshots -SkipBuild -BuildOutputDirectory artifacts/full-debug
+./scripts/Test-TitleBar.ps1 -LegacyChrome -AllowDesktopInteraction -CaptureDesktopScreenshots -SkipBuild -BuildOutputDirectory artifacts/full-debug
+./scripts/Test-PackagedStartup.ps1 -AllowDesktopInteraction
 ./scripts/Test-ReleaseReadiness.ps1
 ./scripts/Build.ps1 -Configuration Release -OutputDirectory artifacts/full-release
-./scripts/Smoke-Release.ps1 -Executable artifacts/full-release/ClipFlow.exe
+./scripts/Smoke-Release.ps1 -AllowDesktopInteraction -Executable artifacts/full-release/ClipFlow.exe
 ./scripts/Test-BrandAssets.ps1 -Executable artifacts/full-release/ClipFlow.exe
 ./scripts/Build-Store.ps1
 ```

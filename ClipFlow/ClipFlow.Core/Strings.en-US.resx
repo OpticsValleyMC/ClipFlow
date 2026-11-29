@@ -85,10 +85,10 @@
     <data name="HistoryLoadFailed" xml:space="preserve"><value>Couldn't load history. Try again.</value></data>
     <data name="Image" xml:space="preserve"><value>Image</value></data>
     <data name="ImageLoadFailed" xml:space="preserve"><value>Couldn't load image</value></data>
-    <data name="ImagePanTip" xml:space="preserve"><value>Scroll to zoom · Hold left button to pan</value></data>
+    <data name="ImagePanTip" xml:space="preserve"><value>Scroll to zoom · Drag to pan · Double-click or press Home to fit</value></data>
     <data name="ImagePathOutsideStorage" xml:space="preserve"><value>The image path is outside the local image folder.</value></data>
     <data name="ImagePreviewFormat" xml:space="preserve"><value>Image preview · {0}</value></data>
-    <data name="ImagePreviewHelp" xml:space="preserve"><value>Original image preview. Scroll to zoom and hold the left mouse button to pan.</value></data>
+    <data name="ImagePreviewHelp" xml:space="preserve"><value>Image preview. Scroll to zoom, drag to pan, and double-click or press Home to fit.</value></data>
     <data name="ImageReadLimit" xml:space="preserve"><value>The image exceeds the size limit.</value></data>
     <data name="ImageRequiresLocalCopy" xml:space="preserve"><value>A local copy of the image is required.</value></data>
     <data name="ImageThumbnail" xml:space="preserve"><value>Image thumbnail</value></data>
@@ -98,6 +98,7 @@
     <data name="InvalidHash" xml:space="preserve"><value>Invalid content hash.</value></data>
     <data name="InvalidImageDimensions" xml:space="preserve"><value>The image dimensions are invalid.</value></data>
     <data name="ItemDeleted" xml:space="preserve"><value>Item deleted</value></data>
+    <data name="CleanupDeferred" xml:space="preserve"><value>Changes were saved. Some local data could not be cleaned up yet. ClipFlow will retry.</value></data>
     <data name="LaunchAtSignIn" xml:space="preserve"><value>Launch at sign-in</value></data>
     <data name="Light" xml:space="preserve"><value>Light</value></data>
     <data name="LoadingHistory" xml:space="preserve"><value>Loading local history</value></data>
@@ -152,10 +153,8 @@
     <data name="ShortcutConflict" xml:space="preserve"><value>That shortcut is taken or unavailable. Choose another combination.</value></data>
     <data name="ShortcutKey" xml:space="preserve"><value>Shortcut key</value></data>
     <data name="ShortcutModifiers" xml:space="preserve"><value>Shortcut modifiers</value></data>
-    <data name="ShortcutReset" xml:space="preserve"><value>Alt + V restored</value></data>
     <data name="Shortcuts" xml:space="preserve"><value>Shortcuts</value></data>
     <data name="ShortcutUnavailable" xml:space="preserve"><value>That shortcut is taken or unavailable. Choose another combination.</value></data>
-    <data name="ShortcutUpdated" xml:space="preserve"><value>Shortcut updated</value></data>
     <data name="SolidBackground" xml:space="preserve"><value>Solid color</value></data>
     <data name="SortByContent" xml:space="preserve"><value>By content name</value></data>
     <data name="StandardMica" xml:space="preserve"><value>Mica · Standard</value></data>
@@ -190,4 +189,40 @@
     <data name="ZoomInImage" xml:space="preserve"><value>Zoom in on image</value></data>
     <data name="ZoomOut" xml:space="preserve"><value>Zoom out</value></data>
     <data name="ZoomOutImage" xml:space="preserve"><value>Zoom out of image</value></data>
+    <data name="CardsView" xml:space="preserve"><value>Cards</value></data>
+    <data name="ListView" xml:space="preserve"><value>List</value></data>
+    <data name="GridView" xml:space="preserve"><value>Grid</value></data>
+    <data name="HistoryLayout" xml:space="preserve"><value>History layout</value></data>
+    <data name="RecordingCompact" xml:space="preserve"><value>Recording</value></data>
+    <data name="Files" xml:space="preserve"><value>Files and folders</value></data>
+    <data name="Folder" xml:space="preserve"><value>Folder</value></data>
+    <data name="File" xml:space="preserve"><value>File</value></data>
+    <data name="ImagePreviewTitle" xml:space="preserve"><value>Image preview</value></data>
+    <data name="ImagePixelSize" xml:space="preserve"><value>{0} × {1} pixels</value></data>
+    <data name="SaveImage" xml:space="preserve"><value>Save image as</value></data>
+    <data name="SaveImageFailed" xml:space="preserve"><value>Couldn't save the image. Check the destination folder and try again.</value></data>
+    <data name="FilesCount" xml:space="preserve"><value>Items: {0}</value></data>
+    <data name="MoreFiles" xml:space="preserve"><value>{0} more items</value></data>
+    <data name="FilePathsUnavailable" xml:space="preserve"><value>Couldn't record these items. Copy files or folders with accessible paths from File Explorer.</value></data>
+    <data name="TooManyFiles" xml:space="preserve"><value>ClipFlow can record up to {0} files or folders at a time.</value></data>
+    <data name="FileUnavailableCopy" xml:space="preserve"><value>Can't copy “{0}”. It may have moved, been deleted, or become inaccessible. Copy it again from File Explorer.</value></data>
+    <data name="FileReferenceHelp" xml:space="preserve"><value>ClipFlow saves the original paths. If an item moves or is deleted, copy it again from File Explorer.</value></data>
+    <data name="FileChecking" xml:space="preserve"><value>Checking path…</value></data>
+    <data name="FileUnavailable" xml:space="preserve"><value>Path unavailable</value></data>
+    <data name="FileSize" xml:space="preserve"><value>{0:N0} bytes</value></data>
+    <data name="EditShortcut" xml:space="preserve"><value>Edit shortcut</value></data>
+    <data name="ShortcutCaptureHelp" xml:space="preserve"><value>Press a new key combination, then save. Press Esc to cancel.</value></data>
+    <data name="ShortcutInvalidKeys" xml:space="preserve"><value>Hold Ctrl, Alt, or Shift and press a letter, number, or F1–F11.</value></data>
+    <data name="FileSizeUnknown" xml:space="preserve"><value>Size unknown</value></data>
+    <data name="ImageFilesSkipped" xml:space="preserve"><value>Couldn't read {0} image file(s). They weren't added to history.</value></data>
+    <data name="ClipboardStillBusy" xml:space="preserve"><value>Another app is using the clipboard. Try again in a moment.</value></data>
+    <data name="MeasureFolder" xml:space="preserve"><value>Calculate size</value></data>
+    <data name="MeasuringFolder" xml:space="preserve"><value>Calculating size…</value></data>
+    <data name="TrayRecording" xml:space="preserve"><value>Recording clipboard</value></data>
+    <data name="TrayPaused" xml:space="preserve"><value>Recording paused</value></data>
+    <data name="OpenImageWindow" xml:space="preserve"><value>Open in new window</value></data>
+    <data name="PlainTextUnavailable" xml:space="preserve"><value>This record has no plain text to copy.</value></data>
+    <data name="WebLink" xml:space="preserve"><value>Web link</value></data>
+    <data name="OpenInBrowser" xml:space="preserve"><value>Open in browser</value></data>
+    <data name="OpenWebLinkFailed" xml:space="preserve"><value>Couldn't open this link in the default browser.</value></data>
 </root>

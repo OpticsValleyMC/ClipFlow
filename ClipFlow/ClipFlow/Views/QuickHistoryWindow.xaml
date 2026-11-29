@@ -43,6 +43,10 @@
                                     <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent"/>
                                 </Button.Resources>
                                 <StackPanel Spacing="6">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="{Binding TypeGlyph}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <TextBlock Text="{Binding KindLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    </StackPanel>
                                     <TextBlock Text="{Binding Preview}" local:SearchHighlight.Query="{Binding SearchQuery}" MaxLines="3" FontSize="14" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Visibility="{Binding TextVisibility}"/>
                                     <StackPanel Visibility="{Binding ImageVisibility}" Spacing="6"><Image Source="{Binding Thumbnail}" Height="90" Stretch="Uniform" HorizontalAlignment="Left" Visibility="{Binding ImagePreviewVisibility}"/><TextBlock Text="{Binding Value, Source={StaticResource L_ImageLoadFailed}}" Visibility="{Binding ImageFailureVisibility}"/></StackPanel>
                                 </StackPanel>

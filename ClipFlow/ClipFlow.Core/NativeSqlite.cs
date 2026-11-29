@@ -22,10 +22,11 @@ public sealed class NativeSqlite : IDisposable
         var result = sqlite3_step(statement.Handle);
         if (result != Done && result != Row) throw new IOException(Error());
     }
-    public List<object?[]> Query(string sql, params object?[] values)
+    public List<object?[]> Query(string sql, params object?[] values) => ReadRows(sql, values).ToList();
+
+    internal IEnumerable<object?[]> ReadRows(string sql, params object?[] values)
     {
         using var statement = Prepare(sql, values);
-        var rows = new List<object?[]>();
         int result;
         while ((result = sqlite3_step(statement.Handle)) == Row)
         {
@@ -37,10 +38,9 @@ public sealed class NativeSqlite : IDisposable
                     5 => null,
                     _ => Marshal.PtrToStringUTF8(sqlite3_column_text(statement.Handle, i), sqlite3_column_bytes(statement.Handle, i))
                 };
-            rows.Add(row);
+            yield return row;
         }
         if (result != Done) throw new IOException(Error());
-        return rows;
     }
     public long Scalar(string sql, params object?[] values) => Convert.ToInt64(Query(sql, values)[0][0]);
     public void Transaction(Action action)

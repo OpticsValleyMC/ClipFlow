@@ -11,8 +11,9 @@ internal sealed class ListWheelScroll
     private readonly double _distancePerNotch;
     private ScrollViewer? _viewer;
     private double? _destination;
+    internal event Action<ScrollViewer>? ViewChanged;
 
-    internal ListWheelScroll(ListView list, double distancePerNotch)
+    internal ListWheelScroll(ListViewBase list, double distancePerNotch)
     {
         _distancePerNotch = distancePerNotch;
         list.Loaded += (_, _) => Attach(list);
@@ -20,8 +21,14 @@ internal sealed class ListWheelScroll
     }
 
     internal void Reset() => _destination = null;
+    internal bool IsNearTop => (_viewer?.VerticalOffset ?? 0) < 1;
+    internal void ScrollToTop()
+    {
+        Reset();
+        _viewer?.ChangeView(null, 0, null, true);
+    }
 
-    private void Attach(ListView list)
+    private void Attach(ListViewBase list)
     {
         if (_viewer is not null || FindScrollViewer(list) is not { } viewer) return;
         _viewer = viewer;
@@ -29,9 +36,10 @@ internal sealed class ListWheelScroll
         // Handle wheel input before it reaches the ScrollViewer's own animation.
         if (viewer.Content is UIElement content) content.PointerWheelChanged += WheelChanged;
         viewer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => Reset()), true);
-        viewer.ViewChanged += (_, _) =>
+        viewer.ViewChanged += (_, args) =>
         {
             if (_destination is { } destination && Math.Abs(viewer.VerticalOffset - destination) < .5) Reset();
+            if (!args.IsIntermediate) ViewChanged?.Invoke(viewer);
         };
     }
 

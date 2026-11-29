@@ -11,6 +11,7 @@ public sealed class ThemeService
 {
     private readonly Window _window;
     private readonly FrameworkElement _root;
+    private readonly LegacyTitleBarEdge? _legacyTitleBarEdge;
     private bool _mica;
     private BackdropLevel _level = BackdropLevel.Strong;
     private MicaController? _controller;
@@ -19,6 +20,8 @@ public sealed class ThemeService
     public ThemeService(Window window, FrameworkElement root)
     {
         _window = window; _root = root;
+        if (window.ExtendsContentIntoTitleBar && !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            _legacyTitleBarEdge = new LegacyTitleBarEdge(WinRT.Interop.WindowNative.GetWindowHandle(window));
         ConfigureBackdrop(!WindowCompatibility.ForceFallback && MicaController.IsSupported());
         root.ActualThemeChanged += (_, _) => UpdateChrome();
         window.Activated += (_, args) =>
@@ -26,7 +29,11 @@ public sealed class ThemeService
             _active = args.WindowActivationState != WindowActivationState.Deactivated;
             if (_configuration is not null) _configuration.IsInputActive = _active;
         };
-        window.Closed += (_, _) => ReleaseController();
+        window.Closed += (_, _) =>
+        {
+            _legacyTitleBarEdge?.Dispose();
+            ReleaseController();
+        };
         UpdateChrome();
     }
     private void ConfigureBackdrop(bool supported)
@@ -86,6 +93,7 @@ public sealed class ThemeService
     private void UpdateChrome()
     {
         UpdateController();
+        _legacyTitleBarEdge?.UpdateColor(TintColor());
         if (!_window.ExtendsContentIntoTitleBar || WindowCompatibility.UseLegacyCaptionButtons) return;
         var dark = _root.ActualTheme == ElementTheme.Dark;
         var title = _window.AppWindow.TitleBar;

@@ -35,6 +35,9 @@ internal static class UiLanguage
         LanguageTag.Update(culture.Name);
     }
 
+    internal static LocalizedLabel Label(string key) =>
+        Labels.TryGetValue(key, out var label) ? label : new LocalizedLabel(LocalizedStrings.L(key));
+
     internal static void Bind(FrameworkElement target, DependencyProperty property, string key) =>
         target.SetBinding(property, CreateBinding(Labels[key]));
 
@@ -52,6 +55,7 @@ internal static class UiLanguage
 public sealed class LocalizedLabel(string value) : INotifyPropertyChanged
 {
     public string Value { get; private set; } = value;
+    public override string ToString() => Value;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     internal void Update(string value)

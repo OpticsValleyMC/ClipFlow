@@ -5,10 +5,18 @@ using Windows.Storage.Streams;
 
 namespace ClipFlow.Services;
 
+internal sealed record ClipboardCapture(CapturedContent Content, Func<CancellationToken, Task<CapturedContent>>? EncodeImage = null);
+
 public sealed class ImageService
 {
     public const int ThumbnailMaxEdge = 1024;
     public async Task<CapturedContent> DecodeAsync(IRandomAccessStream stream, CancellationToken cancellationToken)
+    {
+        var capture = await Task.Run(() => PrepareAsync(stream, cancellationToken), cancellationToken);
+        return await Task.Run(() => capture.EncodeImage!(cancellationToken), cancellationToken);
+    }
+
+    internal async Task<ClipboardCapture> PrepareAsync(IRandomAccessStream stream, CancellationToken cancellationToken)
     {
         if (stream.Size > 64 * 1024 * 1024) throw new InvalidDataException(L("ImageTooLarge"));
         var decoder = await BitmapDecoder.CreateAsync(stream).AsTask(cancellationToken);
@@ -18,11 +26,14 @@ public sealed class ImageService
         var data = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
             new BitmapTransform(), ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.ColorManageToSRgb).AsTask(cancellationToken);
         var pixels = data.DetachPixelData();
-        var hash = await Task.Run(() => ContentIdentity.ImageHash(pixels, (int)width, (int)height), cancellationToken);
-        var original = await EncodeAsync(pixels, width, height, false, cancellationToken);
-        var thumbnail = await EncodeAsync(pixels, width, height, true, cancellationToken);
-        return new CapturedContent(ContentKind.Image, null, hash, Width: (int)width, Height: (int)height,
-            ImagePng: original, ThumbnailPng: thumbnail);
+        var hash = ContentIdentity.ImageHash(pixels, (int)width, (int)height);
+        var content = new CapturedContent(ContentKind.Image, null, hash, Width: (int)width, Height: (int)height);
+        return new ClipboardCapture(content, async token =>
+        {
+            var original = await EncodeAsync(pixels, width, height, false, token);
+            var thumbnail = await EncodeAsync(pixels, width, height, true, token);
+            return content with { ImagePng = original, ThumbnailPng = thumbnail };
+        });
     }
     private static async Task<byte[]> EncodeAsync(byte[] pixels, uint width, uint height, bool thumbnail, CancellationToken token)
     {

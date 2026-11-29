@@ -1,49 +1,100 @@
 using ClipFlow.Core;
+using ClipFlow.Services;
 using ClipFlow.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using System.ComponentModel;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
+using Windows.UI.Core;
+using static ClipFlow.Core.LocalizedStrings;
 
 namespace ClipFlow.Views;
 public sealed partial class SettingsView : UserControl
 {
-    private MainViewModel? _shortcutOwner;
+    private (uint Modifiers, uint Key)? _candidate;
+    private bool _savingShortcut;
+    internal bool IsCapturingShortcut { get; private set; }
+
     public SettingsView()
     {
         InitializeComponent();
-        foreach (var key in Enumerable.Range(0x41, 26).Concat(Enumerable.Range(0x30, 10)).Concat(Enumerable.Range(0x70, 11)))
-            ShortcutKey.Items.Add(new ComboBoxItem { Content = key >= 0x70 ? $"F{key - 0x6F}" : ((char)key).ToString(), Tag = (uint)key });
-        Loaded += (_, _) => SubscribeShortcut();
-        DataContextChanged += (_, _) => SubscribeShortcut();
-        Unloaded += (_, _) => { if (_shortcutOwner is not null) _shortcutOwner.PropertyChanged -= Shortcut_Changed; _shortcutOwner = null; };
+        // Data items let the ComboBox generate native containers, so the selected
+        // language uses the Fluent selection visual instead of a styled ComboBoxItem.
+        LanguageBox.ItemsSource = new[]
+        {
+            UiLanguage.Label("FollowSystem"),
+            new LocalizedLabel("简体中文"),
+            new LocalizedLabel("繁體中文"),
+            new LocalizedLabel("English")
+        };
     }
-    private void SubscribeShortcut()
+
+    private void Shortcut_Opened(object sender, object args)
     {
-        if (_shortcutOwner is not null) _shortcutOwner.PropertyChanged -= Shortcut_Changed;
-        _shortcutOwner = DataContext as MainViewModel;
-        if (_shortcutOwner is not null) _shortcutOwner.PropertyChanged += Shortcut_Changed;
-        RefreshShortcut();
+        IsCapturingShortcut = true;
+        _candidate = null;
+        ShortcutHint.Text = "";
+        ShortcutCapture.Text = (DataContext as MainViewModel)?.ShortcutLabel ?? "";
+        ShortcutSaveButton.IsEnabled = false;
+        ShortcutCapture.Focus(FocusState.Programmatic);
     }
-    private void Shortcut_Changed(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName == nameof(MainViewModel.ShortcutLabel)) RefreshShortcut(); }
-    private void RefreshShortcut()
+
+    private void Shortcut_Closed(object sender, object args) => IsCapturingShortcut = false;
+
+    private void Shortcut_KeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (DataContext is not MainViewModel vm) return;
-        ShortcutModifiers.SelectedItem = ShortcutModifiers.Items.OfType<ComboBoxItem>().FirstOrDefault(item => uint.Parse((string)item.Tag) == vm.Settings.HotkeyModifiers);
-        ShortcutKey.SelectedItem = ShortcutKey.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (uint)item.Tag == vm.Settings.HotkeyKey);
+        if (args.Key == VirtualKey.Tab) return;
+        var key = args.OriginalKey == VirtualKey.None ? args.Key : args.OriginalKey;
+        args.Handled = true;
+        if (key == VirtualKey.Escape) { ShortcutFlyout.Hide(); return; }
+        if (_savingShortcut || key is VirtualKey.Control or VirtualKey.LeftControl or VirtualKey.RightControl
+            or VirtualKey.Menu or VirtualKey.LeftMenu or VirtualKey.RightMenu or VirtualKey.Shift or VirtualKey.LeftShift or VirtualKey.RightShift)
+            return;
+
+        static bool Down(VirtualKey key) =>
+            (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
+
+        var alt = args.KeyStatus.IsMenuKeyDown || Down(VirtualKey.Menu);
+        var modifiers = (alt ? 1u : 0u) | (Down(VirtualKey.Control) ? 2u : 0u) | (Down(VirtualKey.Shift) ? 4u : 0u);
+        var valid = Services.HotkeyService.IsSupported(modifiers, (uint)key) &&
+            !Down(VirtualKey.LeftWindows) && !Down(VirtualKey.RightWindows);
+        _candidate = valid ? (modifiers, (uint)key) : null;
+        if (valid) ShortcutCapture.Text = Services.HotkeyService.Label(modifiers, (uint)key);
+        var paste = modifiers == 2 && key == VirtualKey.V;
+        ShortcutHint.Text = paste ? L("StandardPasteShortcut") : valid ? "" : L("ShortcutInvalidKeys");
+        ShortcutSaveButton.IsEnabled = valid && !paste;
     }
+
     private async void Shortcut_Save(object sender, RoutedEventArgs args)
     {
-        if (DataContext is not MainViewModel vm || !vm.IsReady || ShortcutModifiers.SelectedItem is not ComboBoxItem modifiers || ShortcutKey.SelectedItem is not ComboBoxItem key) return;
-        try { await vm.ChangeShortcutAsync(uint.Parse((string)modifiers.Tag), (uint)key.Tag); vm.SetShortcutStatus("ShortcutUpdated"); }
-        catch (Exception ex) { vm.SetShortcutError(ex); }
-        RefreshShortcut();
+        if (_candidate is { } shortcut)
+            await SaveShortcutAsync(shortcut.Modifiers, shortcut.Key);
     }
-    private async void Shortcut_Reset(object sender, RoutedEventArgs args)
+
+    private async void Shortcut_Reset(object sender, RoutedEventArgs args) =>
+        await SaveShortcutAsync(1, 0x56);
+
+    private async Task SaveShortcutAsync(uint modifiers, uint key)
     {
-        if (DataContext is not MainViewModel vm || !vm.IsReady) return;
-        try { await vm.ChangeShortcutAsync(1, 0x56); vm.SetShortcutStatus("ShortcutReset"); }
-        catch (Exception ex) { vm.SetShortcutError(ex); }
-        RefreshShortcut();
+        if (_savingShortcut || DataContext is not MainViewModel { IsReady: true } vm) return;
+        _savingShortcut = true;
+        ShortcutSaveButton.IsEnabled = ShortcutResetButton.IsEnabled = false;
+        try
+        {
+            await vm.ChangeShortcutAsync(modifiers, key);
+            ShortcutFlyout.Hide();
+        }
+        catch (Exception ex)
+        {
+            ShortcutHint.Text = MainViewModel.ShortcutErrorMessage(ex);
+        }
+        finally
+        {
+            _savingShortcut = false;
+            ShortcutSaveButton.IsEnabled = _candidate is { } candidate && candidate != (2u, 0x56u);
+            ShortcutResetButton.IsEnabled = true;
+        }
     }
     private async void Language_Changed(object sender, SelectionChangedEventArgs e)
     {

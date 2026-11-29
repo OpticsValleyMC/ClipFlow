@@ -60,15 +60,21 @@ internal sealed class TrayMenuWindow : Window
         _menu.Items.Clear(); _commands.Clear();
         _menu.Items.Add(Align(new MenuFlyoutItem { Text = AppInfo.VersionLabel, IsEnabled = false }));
         _menu.Items.Add(new MenuFlyoutSeparator());
-        Add(TrayService.OpenCommand, "OpenClipFlow", "\uE8A7");
+        Add(TrayService.OpenCommand, "OpenClipFlow", (PathIcon)XamlReader.Load("""
+            <PathIcon xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16"
+                Data="M7.5,2.5 H3.5 A2.5,2.5 0 0 0 1,5 V12.5 A2.5,2.5 0 0 0 3.5,15 H11 A2.5,2.5 0 0 0 13.5,12.5 V8.5 H12 V12.5 A1,1 0 0 1 11,13.5 H3.5 A1,1 0 0 1 2.5,12.5 V5 A1,1 0 0 1 3.5,4 H7.5 Z
+                      M9,1 H15 V7 H13.5 V3.56 L7.53,9.53 L6.47,8.47 L12.44,2.5 H9 Z"/>
+            """));
         Add(TrayService.ToggleRecordingCommand, !recording.Ready ? "RecordingUnavailable" : recording.Recording ? "PauseRecording" : "ResumeRecording",
-            recording.Recording ? "\uE769" : "\uE768", recording.Ready);
+            RecordingIcon.Create(recording.Recording), recording.Ready);
         _menu.Items.Add(new MenuFlyoutSeparator());
         var startupItem = new AlignedToggleMenuFlyoutItem { IsChecked = startup.Enabled, IsEnabled = startup.CanChange, HorizontalContentAlignment = HorizontalAlignment.Left };
         UiLanguage.Bind(startupItem, ToggleMenuFlyoutItem.TextProperty, "LaunchAtSignIn");
         UiLanguage.Bind(startupItem, ToolTipService.ToolTipProperty, startup.DescriptionKey);
         startupItem.Click += (_, _) => Select(TrayService.ToggleStartupCommand);
         _menu.Items.Add(startupItem); _commands[TrayService.ToggleStartupCommand] = startupItem;
+        _menu.Items.Add(new MenuFlyoutSeparator());
+        Add(TrayService.SettingsCommand, "Settings", "\uE713");
         _menu.Items.Add(new MenuFlyoutSeparator());
         Add(TrayService.ExitCommand, "Exit", "\uE7E8");
 
@@ -106,11 +112,10 @@ internal sealed class TrayMenuWindow : Window
         return item;
     }
 
-    private void Add(uint command, string textKey, string glyph, bool enabled = true)
+    private void Add(uint command, string textKey, string glyph) => Add(command, textKey, new FontIcon { Glyph = glyph });
+
+    private void Add(uint command, string textKey, IconElement icon, bool enabled = true)
     {
-        var icon = glyph == "\uE769"
-            ? (IconElement)XamlReader.Load("<PathIcon xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='M6,3 A0.65,0.65 0 0 1 6.65,3.65 L6.65,16.35 A0.65,0.65 0 0 1 5.35,16.35 L5.35,3.65 A0.65,0.65 0 0 1 6,3 Z M14,3 A0.65,0.65 0 0 1 14.65,3.65 L14.65,16.35 A0.65,0.65 0 0 1 13.35,16.35 L13.35,3.65 A0.65,0.65 0 0 1 14,3 Z'/>")
-            : new FontIcon { Glyph = glyph };
         var item = Align(new MenuFlyoutItem { Icon = icon, IsEnabled = enabled });
         UiLanguage.Bind(item, MenuFlyoutItem.TextProperty, textKey);
         item.Click += (_, _) => Select(command);
@@ -148,7 +153,7 @@ internal sealed class TrayMenuWindow : Window
             return Math.Abs(first.X - second.X) < 1 && iconInset is >= 0 and < 24;
         }
     }
-    internal (int X, int Y) CommandCenter(uint command)
+    internal async Task<(int X, int Y, IntPtr Window)> CommandCenterAsync(uint command)
     {
         var peer = FrameworkElementAutomationPeer.CreatePeerForElement(_commands[command]);
         var bounds = peer.GetBoundingRectangle();
@@ -172,14 +177,14 @@ internal sealed class TrayMenuWindow : Window
         if (!ClientToScreen(NativeHandle, ref center)) throw new InvalidOperationException("无法读取标准菜单项的屏幕坐标");
         Trace($"Command {command:X}: bounds={bounds}; popup={rect.Left},{rect.Top},{rect.Right},{rect.Bottom}; point={center.X},{center.Y}; hit={GetAncestor(WindowFromPoint(center), 2)}");
         var path = Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT");
-        if (path is not null)
+        if (GetAncestor(WindowFromPoint(center), 2) != popups[0]) throw new InvalidOperationException("标准菜单项被其他窗口遮挡，停止点击");
+        if (path is not null && Diagnostics.NativeWindowCapture.Enabled)
         {
             var file = command == TrayService.ToggleStartupCommand ? ((ToggleMenuFlyoutItem)_commands[command]).IsChecked ? "tray-menu-startup-checked.png" : "tray-menu-startup.png"
                 : _commands[command] is MenuFlyoutItem item && item.Text == L("PauseRecording") ? "tray-menu-pause.png" : "tray-menu.png";
-            _ = Diagnostics.NativeWindowCapture.SaveOwnWindowAsync(popups[0], Path.Combine(path, file));
+            await Diagnostics.NativeWindowCapture.SaveAsync(popups[0], Path.Combine(path, file), NativeHandle);
         }
-        if (GetAncestor(WindowFromPoint(center), 2) != popups[0]) throw new InvalidOperationException("标准菜单项被其他窗口遮挡，停止点击");
-        return (center.X, center.Y);
+        return (center.X, center.Y, popups[0]);
     }
     internal bool UsesStandardMenu => IsMenuOpen && _standardMenu;
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }

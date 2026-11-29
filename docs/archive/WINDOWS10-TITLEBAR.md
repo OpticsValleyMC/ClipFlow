@@ -1,8 +1,10 @@
 # Windows 10 标题栏修复
 
+本文供开发和测试人员查阅，记录当时的 Windows 10 标题栏修复及验证范围。
+
 2026-10-11，ClipFlow 1.0.0.0，OpticsValley。
 
-Windows 10 实机截图中，应用内容使用深色主题，系统标题栏却保留白色。Windows 10 忽略 AppWindowTitleBar 的按钮颜色设置，因此仅改这些颜色不能修复白条。
+Windows 10 实机截图显示，应用内容采用深色主题时，系统标题栏仍然是白色。Windows 10 会忽略 AppWindowTitleBar 的按钮颜色设置，因此单独修改这些颜色无法修复白条。
 
 现在 Windows 10 使用与浅色、深色、跟随系统主题一致的 WinUI 标题区域，显示原应用图标及名称。收起原系统标题栏按钮，提供主题资源驱动的 WinUI 按钮；最小化、最大化/还原调用 OverlappedPresenter，关闭发送 WM_CLOSE，沿用应用现有关闭到托盘和退出策略。SetTitleBar 的拖动区与右侧按钮分开，标题双击交给原生窗口。按钮支持键盘和可访问名称，最大化后更新还原图标及名称。未使用未文档化的 Windows 10 DWM 深色属性。
 
@@ -22,14 +24,14 @@ Windows 11 继续使用原有透明系统标题栏按钮和 Mica Alt。本次不
 
 早期完整回归曾出现剪贴板超时、输入失去焦点；随后桌面锁定时输入保护停止截图。正常退出旧版并行实例、维护者解锁后重新执行流程，最终完整集成成功。未关闭输入保护，未删除功能断言，失败运行没有计入通过数。
 
-报告：[标题栏](titlebar-results.txt)、[完整降级集成](legacy-integration-results.txt)、[降级重启](legacy-restart-results.txt)、[降级托盘](legacy-tray-results.txt)、[降级背景](legacy-mica-results.txt)、[Win11 背景](mica-results.txt)、[Win11 托盘](tray-results.txt)、[Release 冒烟](release-smoke-results.txt)。
+报告：`titlebar-results.txt`、`legacy-integration-results.txt`、`legacy-restart-results.txt`、`legacy-tray-results.txt`、`legacy-mica-results.txt`、`mica-results.txt`、`tray-results.txt`、`release-smoke-results.txt`。
 
 复现：
 
 ```powershell
-./scripts/Test-TitleBar.ps1 -LegacyChrome
-./scripts/Test-TitleBar.ps1
-./scripts/Test.ps1 -Integration -LegacyChrome -BuildOutputDirectory artifacts/titlebar-debug
+./scripts/Test-TitleBar.ps1 -LegacyChrome -AllowDesktopInteraction -CaptureDesktopScreenshots
+./scripts/Test-TitleBar.ps1 -AllowDesktopInteraction -CaptureDesktopScreenshots
+./scripts/Test.ps1 -Integration -LegacyChrome -AllowDesktopInteraction -BuildOutputDirectory artifacts/titlebar-debug
 ```
 
 测试期间须保持桌面解锁，不操作其他窗口。测试数据在隔离目录；诊断开关不编译进 Release。维护者旧版 Win10 实机运行反馈不能代替本轮标题栏修复的实机复核；当前未执行 Win10 新版实机验收或 WACK。

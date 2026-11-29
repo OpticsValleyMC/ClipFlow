@@ -1,4 +1,5 @@
 using static ClipFlow.Core.LocalizedStrings;
+using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
 using ClipFlow.Core;
 using ClipFlow.ViewModels;
@@ -17,18 +18,29 @@ namespace ClipFlow.Views;
 public sealed partial class QuickHistoryWindow : Window
 {
     private readonly MainViewModel _owner;
-    private readonly PasteTarget _pasteTarget;
-    private List<ClipboardRecord> _records = [];
+    private PasteTarget? _pasteTarget;
+    private readonly ObservableCollection<RecordViewModel> _records = [];
+    private readonly HashSet<string> _displayedIds = [];
+    private readonly TaskCompletionSource _initialLoad = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private CancellationTokenSource? _queryCancellation;
+    private HistoryCursor? _nextPage;
+    private bool _loadingPage;
     private bool _open, _ready, _copying, _changing, _shutdown;
     private int _generation;
+    private long _latestChangeRevision;
     private readonly ListWheelScroll _wheelScroll;
+    internal bool IsShowing => _open;
     internal bool IsOpen => _open && _ready;
     internal IntPtr NativeHandle => WinRT.Interop.WindowNative.GetWindowHandle(this);
-    internal QuickHistoryWindow(MainViewModel owner, PasteTarget pasteTarget)
+    internal QuickHistoryWindow(MainViewModel owner)
     {
-        InitializeComponent(); _owner = owner; _pasteTarget = pasteTarget;
+        InitializeComponent(); _owner = owner;
         UiLanguage.BindLanguage(Root);
+        _owner.HistoryChanged += ApplyHistoryChange;
+        Root.Loaded += (_, _) => _initialLoad.TrySetResult();
+        RecordsList.ItemsSource = _records;
         _wheelScroll = new ListWheelScroll(RecordsList, distancePerNotch: 88);
+        _wheelScroll.ViewChanged += ListViewChanged;
         AppWindow.SetPresenter(OverlappedPresenter.CreateForContextMenu());
         AppWindow.IsShownInSwitchers = false;
         if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -76,14 +88,13 @@ public sealed partial class QuickHistoryWindow : Window
             }
         };
     }
-    internal async Task ToggleAsync()
+    internal async Task ShowAsync(PasteTarget pasteTarget)
     {
-        if (_open) { Dismiss(); return; }
         var generation = ++_generation;
+        _pasteTarget = pasteTarget;
         Root.RequestedTheme = _owner.Settings.Theme switch { ThemeMode.Light => ElementTheme.Light, ThemeMode.Dark => ElementTheme.Dark, _ => ElementTheme.Default };
         ToolTipService.SetToolTip(DragRegion, L("DragPanelShortcutFormat", _owner.ShortcutLabel));
         SearchBox.Text = ""; FavoritesOnly.IsChecked = false;
-        _records.Clear(); Filter(); SetStatus("LoadingHistory");
         GetCursorPos(out var cursor);
         var work = DisplayArea.GetFromPoint(new PointInt32(cursor.X, cursor.Y), DisplayAreaFallback.Nearest).WorkArea;
         AppWindow.Move(new PointInt32(cursor.X, cursor.Y));
@@ -91,52 +102,114 @@ public sealed partial class QuickHistoryWindow : Window
         var width = Math.Min(work.Width, (int)(360 * scale));
         var height = Math.Min(work.Height, (int)(400 * scale));
         AppWindow.MoveAndResize(new RectInt32(Math.Clamp(cursor.X, work.X, work.X + work.Width - width), Math.Clamp(cursor.Y, work.Y, work.Y + work.Height - height), width, height));
-        var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnLoaded(object sender, RoutedEventArgs args) => loaded.TrySetResult();
-        Root.Loaded += OnLoaded;
-        _open = true; AppWindow.Show(); Activate(); SetForegroundWindow(NativeHandle);
+        _open = true;
         try
         {
-            if (!Root.IsLoaded) await loaded.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            if (!_open || generation != _generation) return;
-            SearchBox.Focus(FocusState.Programmatic); _ready = true;
-            var records = await _owner.Store.LoadAsync();
-            if (!_open || generation != _generation) return;
-            _records = records.ToList(); Filter(); SetStatus("PastePanelHint");
+            var page = ResetQueryAsync(debounce: false);
+            AppWindow.Show(); Activate(); SetForegroundWindow(NativeHandle);
+            // The same content is reused after hiding. Loaded may not fire on a later show.
+            if (Root.IsLoaded) _initialLoad.TrySetResult();
+            await _initialLoad.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            if (!IsCurrent(generation)) return;
+            if (!SearchBox.Focus(FocusState.Programmatic))
+                Root.DispatcherQueue.TryEnqueue(() => { if (IsCurrent(generation)) SearchBox.Focus(FocusState.Programmatic); });
+            _ready = true;
+            await page;
         }
-        catch { if (_open && generation == _generation) SetStatus("HistoryLoadFailed"); }
-        finally { Root.Loaded -= OnLoaded; }
+        catch when (!IsCurrent(generation)) { }
+        catch { Dismiss(); throw; }
     }
-    private void Filter()
+
+    private bool IsCurrent(int generation) => _open && generation == _generation;
+
+    private Task ResetQueryAsync(bool debounce)
     {
-        if (RecordsList is null) return;
-        _wheelScroll?.Reset();
-        var query = SearchBox.Text;
-        var records = _records.Where(record => (FavoritesOnly.IsChecked != true || record.IsFavorite)
-            && (query.Length == 0 || record.Text?.Contains(query, StringComparison.OrdinalIgnoreCase) == true));
-        RecordsList.ItemsSource = records.Select(record => new RecordViewModel(record, _owner, () => SearchBox.Text)).ToList();
-        UiLanguage.Bind(EmptyLabel, TextBlock.TextProperty, query.Length > 0 ? "NoMatches" : FavoritesOnly.IsChecked == true ? "NoFavorites" : "NoClipboardItems");
-        EmptyText.Visibility = RecordsList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (!_open) return Task.CompletedTask;
+        CancelQuery();
+        _queryCancellation = new CancellationTokenSource();
+        _nextPage = null;
+        _records.Clear();
+        _displayedIds.Clear();
+        _wheelScroll.ScrollToTop();
+        EmptyText.Visibility = Visibility.Collapsed;
+        SetStatus("LoadingHistory");
+        return LoadPageAsync(after: null, _queryCancellation.Token, debounce);
     }
+
+    private void CancelQuery()
+    {
+        _queryCancellation?.Cancel();
+        _queryCancellation?.Dispose();
+        _queryCancellation = null;
+    }
+
+    private async Task LoadPageAsync(HistoryCursor? after, CancellationToken token, bool debounce = false)
+    {
+        _loadingPage = true;
+        var query = SearchBox.Text;
+        var favorites = FavoritesOnly.IsChecked == true;
+        try
+        {
+            if (debounce) await Task.Delay(150, token);
+            var page = await _owner.LoadQuickPageAsync(query, favorites, after, token);
+            if (!token.IsCancellationRequested && page.Revision < _latestChangeRevision)
+                page = await _owner.LoadQuickPageAsync(query, favorites, after, token);
+            if (token.IsCancellationRequested) return;
+            foreach (var item in page.Items)
+                if (_displayedIds.Add(item.Metadata.Id)) _records.Add(new RecordViewModel(item, _owner, query));
+            _nextPage = page.Next;
+            UpdateEmptyState();
+            if (after is null) SetStatus("PastePanelHint");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch { if (!token.IsCancellationRequested) SetStatus("HistoryLoadFailed"); }
+        finally { if (!token.IsCancellationRequested) _loadingPage = false; }
+    }
+
+    private void UpdateEmptyState()
+    {
+        UiLanguage.Bind(EmptyLabel, TextBlock.TextProperty, SearchBox.Text.Length > 0 ? "NoMatches" : FavoritesOnly.IsChecked == true ? "NoFavorites" : "NoClipboardItems");
+        EmptyText.Visibility = _records.Count == 0 && _nextPage is null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void ListViewChanged(ScrollViewer viewer)
+    {
+        if (viewer.ScrollableHeight - viewer.VerticalOffset <= viewer.ViewportHeight) await LoadNextPageAsync();
+    }
+    private Task LoadNextPageAsync() =>
+        _open && !_loadingPage && !_copying && !_changing && _nextPage is { } after && _queryCancellation is { } query
+            ? LoadPageAsync(after, query.Token)
+            : Task.CompletedTask;
     private async Task CopyAsync(RecordViewModel record)
     {
-        if (_copying || _changing) return;
+        if (_copying || _changing || !_records.Contains(record) || _pasteTarget is not { } target) return;
         _copying = true;
         var generation = _generation;
+        var copied = false;
         try
         {
-            await _owner.CopyAsync(record);
-            if (!_open || generation != _generation) return;
-            if (await _pasteTarget.PasteAsync(NativeHandle, () => _open && generation == _generation)) Dismiss();
-            else if (_open && (GetForegroundWindow() == NativeHandle || _pasteTarget.IsForeground))
+            copied = await _owner.CopyForPasteAsync(record.Id, () => IsCurrent(generation));
+            if (!copied || !IsCurrent(generation)) return;
+            var pasted = await target.PasteAsync(NativeHandle, () => IsCurrent(generation));
+            if (!IsCurrent(generation)) return;
+            if (pasted) Dismiss();
+            else if (GetForegroundWindow() == NativeHandle || target.IsForeground)
             {
                 SetStatus("AutoPasteFailed");
                 Activate(); SetForegroundWindow(NativeHandle);
             }
             else Dismiss();
         }
-        catch { if (_open) SetStatus("CopyFailed"); }
-        finally { _copying = false; }
+        catch (InvalidDataException ex) when (!copied)
+        {
+            if (IsCurrent(generation)) StatusText.Text = ex.Message;
+        }
+        catch { if (IsCurrent(generation)) SetStatus(copied ? "AutoPasteFailed" : "CopyFailed"); }
+        finally
+        {
+            _copying = false;
+            if (copied) _ = _owner.RecordPasteCopyAsync(record.Id);
+        }
     }
     private bool CanPasteFromKeyboard()
     {
@@ -152,19 +225,71 @@ public sealed partial class QuickHistoryWindow : Window
     }
     private async Task ChangeRecordAsync(RecordViewModel item, bool delete)
     {
-        if (_copying || _changing) return;
+        if (_copying || _changing || !_records.Contains(item)) return;
         _changing = true;
         var generation = _generation;
         try
         {
-            if (delete) await _owner.DeleteAsync(item); else await _owner.FavoriteAsync(item);
-            var records = await _owner.Store.LoadAsync();
-            if (!_open || generation != _generation) return;
-            _records = records.ToList(); Filter();
-            SetStatus(delete ? "Deleted" : item.Record.IsFavorite ? "Unfavorited" : "Favorited");
+            var change = delete ? await _owner.DeleteAsync(item) : await _owner.FavoriteAsync(item);
+            if (!IsCurrent(generation)) return;
+            if (change.Updated is { } updated) SetStatus(updated.IsFavorite ? "Favorited" : "Unfavorited");
+            else if (change.RemovedIds.Count > 0) SetStatus(change.CleanupPending ? "CleanupDeferred" : "Deleted");
+            else SetStatus("ActionFailed");
         }
-        catch { if (_open) SetStatus("ActionFailed"); }
+        catch { if (IsCurrent(generation)) SetStatus("ActionFailed"); }
         finally { _changing = false; }
+        if (IsCurrent(generation) && _records.Count < HistoryPage.Size) await LoadNextPageAsync();
+    }
+
+    private void ApplyHistoryChange(HistoryChange change)
+    {
+        _latestChangeRevision = change.Revision;
+        if (!_open) return;
+        if (change.Cleared)
+        {
+            _ = ResetQueryAsync(debounce: false);
+            return;
+        }
+        if (_loadingPage && _records.Count == 0) return;
+
+        foreach (var id in change.RemovedIds) RemoveRecord(id);
+        if (change.Updated is { } updated) UpdateRecord(updated);
+        UpdateEmptyState();
+    }
+
+    private void RemoveRecord(string id)
+    {
+        if (!_displayedIds.Remove(id)) return;
+        if (_records.FirstOrDefault(record => record.Id == id) is { } item) _records.Remove(item);
+    }
+
+    private void UpdateRecord(ClipboardRecord record)
+    {
+        var query = SearchBox.Text;
+        var match = query.Length == 0 ? 0 : record.Text?.IndexOf(query, StringComparison.OrdinalIgnoreCase) ?? -1;
+        if (match < 0 || (FavoritesOnly.IsChecked == true && !record.IsFavorite))
+        {
+            RemoveRecord(record.Id);
+            return;
+        }
+
+        var current = _records.FirstOrDefault(item => item.Id == record.Id);
+        if (current is null && _nextPage is { } next
+            && (record.CopiedAt < next.CopiedAt || (record.CopiedAt == next.CopiedAt && StringComparer.Ordinal.Compare(record.Id, next.Id) < 0)))
+            return;
+
+        var index = _records.Where(item => item != current).TakeWhile(item => ClipboardRecord.CompareRecent(item.Record, record) < 0).Count();
+        if (current is null)
+        {
+            _records.Insert(index, new RecordViewModel(HistoryPreview.FromRecord(record, match), _owner, query));
+            _displayedIds.Add(record.Id);
+        }
+        else
+        {
+            var from = _records.IndexOf(current);
+            current.Update(record with { Text = null, Formats = null });
+            if (from != index) _records.Move(from, index);
+        }
     }
     private void SetStatus(string key) => UiLanguage.Bind(StatusText, TextBlock.TextProperty, key);
 
@@ -178,16 +303,33 @@ public sealed partial class QuickHistoryWindow : Window
     private async void Delete_Click(object sender, RoutedEventArgs args) { if (Item(sender) is { } item) await ChangeRecordAsync(item, true); }
     private async void Paste_Click(object sender, RoutedEventArgs args) { if (Item(sender) is { } item) await CopyAsync(item); }
     private void ClipboardTab_Click(object sender, RoutedEventArgs args) => FavoritesOnly.IsChecked = false;
-    private void Search_Changed(object sender, TextChangedEventArgs args) => Filter();
-    private void Favorites_Changed(object sender, RoutedEventArgs args)
+    private async void Search_Changed(object sender, TextChangedEventArgs args) => await ResetQueryAsync(debounce: true);
+    private async void Favorites_Changed(object sender, RoutedEventArgs args)
     {
         if (AllIndicator is not null) AllIndicator.Visibility = FavoritesOnly.IsChecked == true ? Visibility.Collapsed : Visibility.Visible;
         if (FavoriteIndicator is not null) FavoriteIndicator.Visibility = FavoritesOnly.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        Filter();
+        await ResetQueryAsync(debounce: false);
     }
     private void Close_Click(object sender, RoutedEventArgs args) => Dismiss();
-    internal void Dismiss() { _open = false; _ready = false; _generation++; AppWindow.Hide(); }
-    internal void Shutdown() { _shutdown = true; Dismiss(); Close(); }
+    internal void Dismiss()
+    {
+        if (!_open) return;
+        _open = false;
+        _ready = false;
+        _generation++;
+        _pasteTarget = null;
+        CancelQuery();
+        AppWindow.Hide();
+        _records.Clear();
+        _displayedIds.Clear();
+    }
+    internal void Shutdown()
+    {
+        _shutdown = true;
+        _owner.HistoryChanged -= ApplyHistoryChange;
+        Dismiss();
+        Close();
+    }
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [DllImport("user32")] private static extern bool GetCursorPos(out Point point);
     [DllImport("user32")] private static extern bool SetForegroundWindow(IntPtr window);

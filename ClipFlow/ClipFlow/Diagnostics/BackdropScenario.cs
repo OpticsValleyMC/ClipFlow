@@ -44,7 +44,7 @@ internal static class BackdropScenario
                 // Capture the actual composed desktop window, never RenderTargetBitmap's solid stand-in.
                 await NativeWindowCapture.SaveAsync(WinRT.Interop.WindowNative.GetWindowHandle(window),
                     Path.Combine(directory, $"mica-native-{mode}.png"));
-                report.Add($"PASS: {mode} theme uses {(supported ? "Mica Alt" : "opaque fallback")} and readable integrated title area; desktop screenshot saved");
+                report.Add($"PASS: {mode} theme configures {(supported ? "Mica Alt" : "opaque fallback")} and preserves the themed XAML layers");
             }
             themes.ConfigureBackdropForTest(false);
             Assert(window.SystemBackdrop is null && fallback.Visibility == Visibility.Visible, "不支持材质时没有启用纯色回退。");
@@ -59,7 +59,8 @@ internal static class BackdropScenario
             window.RestoreWindow(); await Task.Delay(250);
             Assert(themes.MicaEnabledForTest == supported && (window.SystemBackdrop is MicaBackdrop) == supported,
                 "后台恢复后材质丢失。");
-            if (window.ExtendsContentIntoTitleBar && WindowCompatibility.UseLegacyCaptionButtons)
+            var testsLegacyCaption = window.ExtendsContentIntoTitleBar && WindowCompatibility.UseLegacyCaptionButtons;
+            if (testsLegacyCaption)
             {
                 Assert(window.AppWindow.TitleBar.PreferredHeightOption == Microsoft.UI.Windowing.TitleBarHeightOption.Collapsed
                     && ((FrameworkElement)root.FindName("LegacyCaptionButtons")).Visibility == Visibility.Visible
@@ -73,7 +74,9 @@ internal static class BackdropScenario
             else
                 Assert(((FrameworkElement)root.FindName("AppTitleBar")).Visibility == Visibility.Collapsed
                     && root.RowDefinitions[0].Height.Value == 0, "原生标题栏降级仍占用自定义标题栏空间。");
-            report.Add("PASS: background hide/restore preserves backdrop and readable custom/native caption");
+            if (!testsLegacyCaption) report.Add("SKIP: legacy caption controls are not active in this window mode");
+            if (NativeWindowCapture.Enabled) report.Add("INFO: composed desktop screenshots saved");
+            report.Add("PASS: background hide/restore preserves backdrop and the expected caption configuration");
             report.Add("SUCCESS");
         }
         catch (Exception ex) { report.Add("FAIL: " + ex); throw; }

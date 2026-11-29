@@ -19,14 +19,10 @@ internal static class QuickFeaturesScenario
     {
         var report = new List<string>();
         void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); report.Add("PASS: " + message); }
-        async Task WaitAsync(Func<bool> condition)
-        {
-            for (var i = 0; i < 60; i++) { if (condition()) return; await Task.Delay(50); }
-            throw new TimeoutException("新增快捷功能验收超时");
-        }
         var input = new TextBox { Text = "before [replace] after", AcceptsReturn = true };
         var other = new Window { Content = input };
-        using var competitor = new HotkeyService(WinRT.Interop.WindowNative.GetWindowHandle(other), () => { });
+        var otherHandle = WinRT.Interop.WindowNative.GetWindowHandle(other);
+        using var competitor = new HotkeyService(otherHandle, () => { });
         try
         {
             Check(vm.Settings.HotkeyModifiers == 1 && vm.Settings.HotkeyKey == 0x56, "old settings default to Alt + V");
@@ -46,18 +42,24 @@ internal static class QuickFeaturesScenario
             var cards = Find<RecordCard>(root).Where(card => card.DataContext is RecordViewModel record && vm.Records.Contains(record)).ToList();
             Check(cards.Count >= 2 && cards.All(card => ((TextBlock)card.FindName("PreviewText")).TextHighlighters.Single().Ranges.Count == 2), "all case-insensitive keyword occurrences are highlighted");
             await vm.CopyAsync(item);
-            Check(item.IsCopied && item.CopyGlyph == "\uE73E" && await Clipboard.GetContent().GetTextAsync() == text, "successful clipboard write shows a temporary check mark");
+            Check(item.IsCopied && item.CopyGlyph == "\uE73E" && await ClipboardFixture.ReadTextAsync() == text, "successful clipboard write shows a temporary check mark");
             await Task.Delay(350); root.UpdateLayout();
             await IntegrationScenario.RenderAsync(root, Path.Combine(vm.Store.RootPath, "copy-search.png"));
             await WaitAsync(() => !item.IsCopied);
             Check(item.CopyGlyph == "\uE8C8", "copy feedback automatically restores the copy icon");
             var imageItem = new RecordViewModel(image, vm);
             await vm.CopyAsync(imageItem);
-            Check(imageItem.IsCopied && Clipboard.GetContent().Contains(StandardDataFormats.Bitmap), "image copy uses the same successful feedback");
-            var missing = new RecordViewModel(image with { Id = Guid.NewGuid().ToString(), ImagePath = "images/missing.png" }, vm);
+            Check(imageItem.IsCopied && await ClipboardFixture.ReadAsync(view => Task.FromResult(view.Contains(StandardDataFormats.Bitmap))),
+                "image copy uses the same successful feedback");
+            var missingRecord = await vm.Store.SaveAsync(new CapturedContent(ContentKind.Image, null,
+                ContentIdentity.ImageHash(png, 2, 1), Width: 2, Height: 1, ImagePng: png, ThumbnailPng: png), 500);
+            File.Delete(vm.Store.ResolveFile(missingRecord.ImagePath!));
+            var missing = new RecordViewModel(missingRecord, vm);
             var failed = false;
-            try { await vm.CopyAsync(missing); } catch { failed = true; }
-            Check(failed && !missing.IsCopied, "failed clipboard writes never show success feedback");
+            try { await vm.CopyAsync(missing); }
+            catch (Exception ex) when (ex is FileNotFoundException || ex.HResult == unchecked((int)0x80070002)) { failed = true; }
+            Check(failed && !missing.IsCopied, "copying a saved record whose image file is missing leaves success feedback off");
+            await vm.DeleteAsync(missing);
             vm.Search = ""; await Task.Delay(100);
             Check(Find<RecordCard>(root).All(card => ((TextBlock)card.FindName("PreviewText")).TextHighlighters.Count == 0), "clearing the search removes highlights from recycled cards");
             await vm.ChangeShortcutAsync(7, 0x79); // Ctrl + Alt + Shift + F10, never take the user's Alt+V.
@@ -74,9 +76,9 @@ internal static class QuickFeaturesScenario
             await IntegrationScenario.RenderAsync(root, Path.Combine(vm.Store.RootPath, "shortcut-settings.png"));
             SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(main), 0x10, UIntPtr.Zero, IntPtr.Zero);
             other.Activate(); await Task.Delay(150);
-            await NativeWindowCapture.SaveAsync(WinRT.Interop.WindowNative.GetWindowHandle(other), Path.Combine(vm.Store.RootPath, "paste-target.png"));
+            await NativeWindowCapture.SaveAsync(otherHandle, Path.Combine(vm.Store.RootPath, "paste-target.png"));
             input.Focus(FocusState.Programmatic); input.SelectionStart = 7; input.SelectionLength = 9;
-            await NativeKeyboard.ChordAsync(0x11, 0x12, 0x10, 0x79);
+            await NativeKeyboard.ChordAsync(otherHandle, 0x11, 0x12, 0x10, 0x79);
             await WaitAsync(() => popup()?.IsOpen == true);
             var quick = popup()!;
             var quickRoot = (FrameworkElement)quick.Content;
@@ -90,6 +92,7 @@ internal static class QuickFeaturesScenario
             Check(Math.Abs(quick.AppWindow.Position.X - beforeDrag.X) >= 40 && quick.IsOpen, "native mouse drag moves floating history without dismissing it");
             var favorites = (ToggleButton)quickRoot.FindName("FavoritesOnly");
             favorites.IsChecked = true;
+            await WaitAsync(() => list.Items.Count == 1);
             Check(list.Items.Count == 1, "floating favorites filter includes only saved favorites");
             favorites.IsChecked = false;
             search.Focus(FocusState.Programmatic);
@@ -98,16 +101,17 @@ internal static class QuickFeaturesScenario
             search.Text = "alpha";
             await Task.Delay(400);
             Check(list.Items.Count == 1 && vm.Search == "", $"floating search filters independently of the main window (rows={list.Items.Count}, floating={search.Text}, main={vm.Search})");
-            await NativeWindowCapture.SaveOwnWindowAsync(quick.NativeHandle, Path.Combine(vm.Store.RootPath, "quick-history.png"));
+            await NativeWindowCapture.SaveAsync(quick.NativeHandle, Path.Combine(vm.Store.RootPath, "quick-history.png"));
             search.Focus(FocusState.Programmatic);
-            await NativeKeyboard.PressAsync(0x28); await NativeKeyboard.PressAsync(0x0D);
+            await NativeKeyboard.PressAsync(0x28, quick.NativeHandle); await NativeKeyboard.PressAsync(0x0D, quick.NativeHandle);
             await WaitAsync(() => !quick.IsOpen);
             await WaitAsync(() => input.Text == "before " + text + " after");
-            Check(await Clipboard.GetContent().GetTextAsync() == text, "Enter pastes into the original input selection and dismisses the picker");
+            Check(await ClipboardFixture.ReadTextAsync() == text, "Enter pastes into the original input selection and dismisses the picker");
             other.Activate(); await Task.Delay(100);
-            await NativeKeyboard.ChordAsync(0x11, 0x12, 0x10, 0x79);
+            await NativeKeyboard.ChordAsync(otherHandle, 0x11, 0x12, 0x10, 0x79);
             await WaitAsync(() => popup()?.IsOpen == true);
             var second = popup()!;
+            Check(ReferenceEquals(quick, second), "the floating window is reused when reopened");
             var secondRoot = (FrameworkElement)second.Content;
             var secondList = (ListView)secondRoot.FindName("RecordsList");
             await WaitAsync(() => secondList.Items.Count == 3); await Task.Delay(300);
@@ -129,9 +133,9 @@ internal static class QuickFeaturesScenario
             await WaitAsync(() => !second.IsOpen && input.Text == unchanged + text);
             Check(true, "real item click restores the original caret and automatically pastes text");
             other.Activate(); input.Focus(FocusState.Programmatic); await Task.Delay(100);
-            await NativeKeyboard.ChordAsync(0x11, 0x12, 0x10, 0x79);
+            await NativeKeyboard.ChordAsync(otherHandle, 0x11, 0x12, 0x10, 0x79);
             await WaitAsync(() => popup()?.IsOpen == true);
-            await NativeKeyboard.PressAsync(0x1B);
+            await NativeKeyboard.PressAsync(0x1B, popup()!.NativeHandle);
             await WaitAsync(() => popup()?.IsOpen == false);
             Check(true, "Escape closes the floating history and it can reopen");
             for (var i = 0; i < 10; i++)
@@ -140,7 +144,7 @@ internal static class QuickFeaturesScenario
                 await vm.Store.SaveAsync(new CapturedContent(ContentKind.Text, scrolling, ContentIdentity.TextHash(scrolling)), 500);
             }
             other.Activate(); await Task.Delay(100);
-            await NativeKeyboard.ChordAsync(0x11, 0x12, 0x10, 0x79);
+            await NativeKeyboard.ChordAsync(otherHandle, 0x11, 0x12, 0x10, 0x79);
             await WaitAsync(() => popup()?.IsOpen == true);
             var scrollingPicker = popup()!;
             var scrollingRoot = (FrameworkElement)scrollingPicker.Content;
@@ -160,15 +164,18 @@ internal static class QuickFeaturesScenario
             Check(Math.Abs(viewer.VerticalOffset - wheelOffset) < .5, "wheel stops promptly without trailing drift");
             await NativePointer.WheelAsync(scrollingPicker.NativeHandle, scrollingList, 120);
             await WaitAsync(() => viewer.VerticalOffset < 1);
-            var body = Find<Button>(scrollingRoot).First(button => button.Name == "PasteItem");
-            await NativePointer.HoverAsync(scrollingPicker.NativeHandle, body);
-            await NativeWindowCapture.SaveOwnWindowAsync(scrollingPicker.NativeHandle, Path.Combine(vm.Store.RootPath, "picker-body-hover.png"));
-            var more = Find<Button>(scrollingRoot).First(button => button.Flyout is MenuFlyout);
-            await NativePointer.HoverAsync(scrollingPicker.NativeHandle, more);
-            await NativeWindowCapture.SaveOwnWindowAsync(scrollingPicker.NativeHandle, Path.Combine(vm.Store.RootPath, "picker-more-hover.png"));
-            var star = Find<Button>(scrollingRoot).First(button => button.Tag is RecordViewModel && button.Name != "PasteItem");
-            await NativePointer.HoverAsync(scrollingPicker.NativeHandle, star);
-            await NativeWindowCapture.SaveOwnWindowAsync(scrollingPicker.NativeHandle, Path.Combine(vm.Store.RootPath, "picker-favorite-hover.png"));
+            if (NativeWindowCapture.Enabled)
+            {
+                var body = Find<Button>(scrollingRoot).First(button => button.Name == "PasteItem");
+                await NativePointer.HoverAsync(scrollingPicker.NativeHandle, body, () =>
+                    NativeWindowCapture.SaveAsync(scrollingPicker.NativeHandle, Path.Combine(vm.Store.RootPath, "picker-body-hover.png")));
+                var more = Find<Button>(scrollingRoot).First(button => button.Flyout is MenuFlyout);
+                await NativePointer.HoverAsync(scrollingPicker.NativeHandle, more, () =>
+                    NativeWindowCapture.SaveAsync(scrollingPicker.NativeHandle, Path.Combine(vm.Store.RootPath, "picker-more-hover.png")));
+                var star = Find<Button>(scrollingRoot).First(button => button.Tag is RecordViewModel && button.Name != "PasteItem");
+                await NativePointer.HoverAsync(scrollingPicker.NativeHandle, star, () =>
+                    NativeWindowCapture.SaveAsync(scrollingPicker.NativeHandle, Path.Combine(vm.Store.RootPath, "picker-favorite-hover.png")));
+            }
             other.Activate(); await WaitAsync(() => popup()?.IsOpen == false);
             Check(true, "switching to another window dismisses floating history");
             report.Add("SUCCESS");
@@ -177,6 +184,124 @@ internal static class QuickFeaturesScenario
         finally { competitor.Dispose(); other.Close(); popup()?.Dismiss(); }
         await File.WriteAllLinesAsync(Path.Combine(vm.Store.RootPath, "quick-results.txt"), report);
     }
+
+    internal static async Task RunPagingAsync(MainViewModel vm)
+    {
+        var report = new List<string>();
+        void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); report.Add("PASS: " + message); }
+        QuickHistoryWindow? quick = null;
+        try
+        {
+            await CheckCaptureEditsAsync(vm, Check);
+            await vm.UpdateSettingsAsync(vm.Settings with { RecordingEnabled = false });
+            var older = new string('文', 3000) + " needle past the preview";
+            var olderRecord = await vm.Store.SaveAsync(new CapturedContent(ContentKind.Text, older, ContentIdentity.TextHash(older)), 500);
+            for (var i = 0; i < 83; i++)
+            {
+                var text = "ClipFlow recent fixture " + i;
+                await vm.Store.SaveAsync(new CapturedContent(ContentKind.Text, text, ContentIdentity.TextHash(text)), 500);
+            }
+            quick = new QuickHistoryWindow(vm);
+            await quick.ShowAsync(PasteTarget.Capture());
+            var root = (FrameworkElement)quick.Content;
+            var list = (ListView)root.FindName("RecordsList");
+            Check(quick.IsOpen && list.Items.Count == HistoryPage.Size && list.Items.Cast<RecordViewModel>().All(item => item.Record.Text is null),
+                "first open shows only a page of lightweight previews");
+            await vm.UpdateSettingsAsync(vm.Settings);
+            var previewItem = (RecordViewModel)list.Items[0];
+            var mainItem = vm.Records.Single(item => item.Id == previewItem.Id);
+            await vm.FavoriteAsync(previewItem);
+            Check(previewItem.Record.IsFavorite && mainItem.Record.IsFavorite && ReferenceEquals(mainItem, vm.Records[0]),
+                "favorite changes update the existing records in both windows");
+            vm.Navigate("favorites");
+            await vm.PinAsync(mainItem);
+            await vm.FavoriteAsync(previewItem);
+            Check(vm.Records.Count == 0 && !previewItem.Record.IsFavorite && !previewItem.Record.IsPinned,
+                "unfavoriting clears the same committed pin in the main list and popup");
+            vm.Navigate("recent");
+            await WaitAsync(() => Find<ScrollViewer>(list).Any(viewer => viewer.ScrollableHeight > 0));
+            var scroll = Find<ScrollViewer>(list).First();
+            scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
+            await WaitAsync(() => list.Items.Count == 2 * HistoryPage.Size);
+            Check(list.Items.Cast<RecordViewModel>().Select(item => item.Id).Distinct().Count() == list.Items.Count,
+                "scrolling appends a page without replacing or duplicating the first page");
+            var handle = quick.NativeHandle;
+            quick.Dismiss();
+            await quick.ShowAsync(PasteTarget.Capture());
+            Check(quick.IsOpen && quick.NativeHandle == handle && list.Items.Count == HistoryPage.Size,
+                "reopening the same window immediately restores the first page");
+            var search = (TextBox)root.FindName("SearchBox");
+            search.Text = "recent";
+            search.Text = "needle";
+            await WaitAsync(() => list.Items.Count == 1 && list.Items[0] is RecordViewModel item && item.Preview.Contains("needle past the preview"));
+            Check(((RecordViewModel)list.Items[0]).SearchQuery == "needle", "the latest query searches full text beyond the loaded pages");
+            var olderItem = vm.Records.Single(item => item.Id == olderRecord.Id);
+            var actions = new List<System.Collections.Specialized.NotifyCollectionChangedAction>();
+            vm.Records.CollectionChanged += TrackChange;
+            void TrackChange(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs args) => actions.Add(args.Action);
+            try
+            {
+                await vm.RecordPasteCopyAsync(olderItem.Id);
+                Check(ReferenceEquals(vm.Records[0], olderItem)
+                    && actions.SequenceEqual([System.Collections.Specialized.NotifyCollectionChangedAction.Move]),
+                    "updating copy recency moves one existing card without resetting the list");
+                actions.Clear();
+                await vm.DeleteAsync(olderItem);
+                Check(list.Items.Count == 0 && actions.SequenceEqual([System.Collections.Specialized.NotifyCollectionChangedAction.Remove]),
+                    "a committed delete removes just the affected record from both windows");
+            }
+            finally { vm.Records.CollectionChanged -= TrackChange; }
+            quick.Dismiss();
+            await vm.Store.ClearAsync(false);
+            await quick.ShowAsync(PasteTarget.Capture());
+            Check(quick.IsOpen && IsWindowVisible(handle) && list.Items.Count == 0, "reopening after a clear discards cached previews");
+            report.Add("SUCCESS");
+        }
+        catch (Exception ex) { report.Add("FAIL: " + ex); }
+        finally { quick?.Shutdown(); }
+        await File.WriteAllLinesAsync(Path.Combine(vm.Store.RootPath, "quick-results.txt"), report);
+    }
+
+    private static async Task CheckCaptureEditsAsync(MainViewModel vm, Action<bool, string> check)
+    {
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP3sAAAAASUVORK5CYII=");
+        var content = new CapturedContent(ContentKind.Image, null, ContentIdentity.ImageHash([1, 2, 3, 255], 1, 1), Width: 1, Height: 1);
+        var encodingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeEncoding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var encodes = 0;
+        var capture = new ClipboardCapture(content, async token =>
+        {
+            Interlocked.Increment(ref encodes);
+            encodingStarted.TrySetResult();
+            await resumeEncoding.Task.WaitAsync(token);
+            return content with { ImagePng = png, ThumbnailPng = png };
+        });
+        var startingGeneration = vm.CaptureGeneration;
+        var pending = vm.SaveCaptureForTestAsync(capture);
+        try
+        {
+            await encodingStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await vm.UpdateSettingsAsync(vm.Settings with { Theme = ThemeMode.Light, Backdrop = BackdropLevel.Solid, FavoriteSort = FavoriteSortMode.Content });
+            check(vm.CaptureGeneration == startingGeneration, "changing appearance and sort leaves an in-flight capture valid");
+        }
+        finally { resumeEncoding.TrySetResult(); }
+        await pending;
+        var image = vm.Records.Single();
+        await vm.SaveCaptureForTestAsync(capture);
+        check(encodes == 1 && ReferenceEquals(vm.Records.Single(), image), "a duplicate capture reuses the saved screenshot before encoding");
+        File.Delete(vm.Store.ResolveFile(image.Record.ThumbnailPath!));
+        await vm.SaveCaptureForTestAsync(capture);
+        check(encodes == 2 && File.Exists(vm.Store.ResolveFile(image.Record.ThumbnailPath!))
+            && ReferenceEquals(vm.Records.Single(), image), "a missing thumbnail triggers encoding and repairs the same history entry");
+        await vm.DeleteAsync(image);
+    }
+
+    private static async Task WaitAsync(Func<bool> condition)
+    {
+        for (var i = 0; i < 60; i++) { if (condition()) return; await Task.Delay(50); }
+        throw new TimeoutException("新增快捷功能验收超时");
+    }
+
     private static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
     {
         if (root is T item) yield return item;

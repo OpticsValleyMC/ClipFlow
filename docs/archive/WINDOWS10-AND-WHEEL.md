@@ -1,10 +1,12 @@
 # Windows 10 兼容与图片滚轮验收
 
+本文供开发和测试人员查阅，记录当时的 Windows 10 兼容处理和图片滚轮验收。
+
 日期：2026-10-11。版本 1.0.0.0，作者 OpticsValley。
 
 ## 使用变化
 
-图片详情中，普通鼠标滚轮向上放大、向下缩小，无需按 Ctrl。一格缩放 1.25 倍，以鼠标所在位置为中心，+ / − 按钮以预览中心缩放；保持原图比例与原始像素。滚轮也可用于图片四周的空白区域。缩放限制沿用 ScrollViewer 的 10%–800%，极端宽高比图片按适应窗口的基础比例计算。放大后继续支持左键拖动、滚动条、触摸和键盘。
+在图片详情中，向上滚动鼠标滚轮会放大图片，向下滚动会缩小，无需按 Ctrl。一格缩放 1.25 倍，以鼠标所在位置为中心，+ / − 按钮以预览中心缩放；保持原图比例与原始像素。滚轮也可用于图片四周的空白区域。缩放限制沿用 ScrollViewer 的 10%–800%，极端宽高比图片按适应窗口的基础比例计算。放大后继续支持左键拖动、滚动条、触摸和键盘。
 
 监听图片和 ScrollViewer 的滚轮事件，并去除同一事件的重复处理。每次调用非动画 ChangeView；不创建后台轮询、额外图像解码或无限缩放任务。未加载和加载失败时不缩放，关闭详情时释放图像和指针状态。
 
@@ -37,13 +39,13 @@ Windows 10 忽略 AppWindow 原生标题栏按钮颜色设置。本轮收起系�
 
 首轮鼠标拖动测试使用 SetCursorPos，拖动移动事件未送达 WinUI；改为 SendInput 相对移动后通过。另一次测试因前台焦点被打断停止输入；现在在输入前激活测试窗口，并保留窗口/进程/遮挡检查。这些失败没有计为通过，也没有删除断言。
 
-正常报告：[集成](integration-results.txt)、[重启](restart-results.txt)、[托盘](tray-results.txt)、[背景](mica-results.txt)。降级报告：[集成](legacy-integration-results.txt)、[重启](legacy-restart-results.txt)、[托盘](legacy-tray-results.txt)、[背景](legacy-mica-results.txt)。包检查：[store-package-results.txt](store-package-results.txt)。
+正常报告：`integration-results.txt`、`restart-results.txt`、`tray-results.txt`、`mica-results.txt`。降级报告：`legacy-integration-results.txt`、`legacy-restart-results.txt`、`legacy-tray-results.txt`、`legacy-mica-results.txt`。包检查：`store-package-results.txt`。
 
 复现：
 
 ```powershell
-./scripts/Test.ps1 -Integration -BuildOutputDirectory artifacts/compat-debug
-./scripts/Test.ps1 -Integration -LegacyChrome -BuildOutputDirectory artifacts/compat-debug
+./scripts/Test.ps1 -Integration -AllowDesktopInteraction -BuildOutputDirectory artifacts/compat-debug
+./scripts/Test.ps1 -Integration -LegacyChrome -AllowDesktopInteraction -BuildOutputDirectory artifacts/compat-debug
 ./scripts/Build-Store.ps1
 ```
 

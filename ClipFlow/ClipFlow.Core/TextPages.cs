@@ -33,4 +33,15 @@ public sealed class TextPages
         if (char.IsHighSurrogate(text[limit - 1]) && char.IsLowSurrogate(text[limit])) limit--;
         return text[..limit] + "…";
     }
+
+    public static string PreviewAround(string text, int match)
+    {
+        if (match <= 80) return Preview(text);
+
+        var start = match - 80;
+        if (char.IsLowSurrogate(text[start])) start--;
+        var length = Math.Min(512, text.Length - start);
+        if (char.IsHighSurrogate(text[start + length - 1])) length--;
+        return (start > 0 ? "…" : "") + text.Substring(start, length) + (start + length < text.Length ? "…" : "");
+    }
 }

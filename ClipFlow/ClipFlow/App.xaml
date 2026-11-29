@@ -10,6 +10,12 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
                 <!-- Other merged dictionaries here -->
             </ResourceDictionary.MergedDictionaries>
+            <DataTemplate x:Key="LocalizedComboBoxItemTemplate">
+                <TextBlock Text="{Binding Value}"/>
+            </DataTemplate>
+            <Style x:Key="LocalizedComboBoxItemStyle" TargetType="ComboBoxItem" BasedOn="{StaticResource DefaultComboBoxItemStyle}">
+                <Setter Property="ContentTemplate" Value="{StaticResource LocalizedComboBoxItemTemplate}"/>
+            </Style>
             <Style x:Key="SettingCardStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
                 <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>

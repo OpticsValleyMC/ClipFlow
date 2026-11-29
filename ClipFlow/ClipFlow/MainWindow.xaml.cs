@@ -5,7 +5,9 @@ using ClipFlow.ViewModels;
 using ClipFlow.Views;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
 
 namespace ClipFlow;
@@ -15,11 +17,15 @@ public sealed partial class MainWindow : Window
     private readonly MainViewModel _viewModel;
     private readonly ThemeService _themes;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _feedbackTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _shortcutRetry;
     private readonly TrayService _tray;
     private readonly HotkeyService _hotkey;
     private QuickHistoryWindow? _quickHistory;
-    private bool _quickOpening;
-    private bool _exiting;
+    private Window? _imageWindow;
+#if DEBUG
+    internal Window? ImageWindowForTest => _imageWindow;
+#endif
+    private bool _exiting, _isActive;
     private bool _dialogOpen;
     public MainWindow()
     {
@@ -59,6 +65,9 @@ public sealed partial class MainWindow : Window
         _feedbackTimer = DispatcherQueue.CreateTimer();
         _feedbackTimer.Interval = TimeSpan.FromSeconds(3); _feedbackTimer.IsRepeating = false;
         _feedbackTimer.Tick += (_, _) => Feedback.IsOpen = false;
+        _shortcutRetry = DispatcherQueue.CreateTimer();
+        _shortcutRetry.Interval = TimeSpan.FromSeconds(2);
+        _shortcutRetry.Tick += (_, _) => RefreshShortcutCheck();
         Feedback.Closed += (_, _) => Feedback.Visibility = Visibility.Collapsed;
         _viewModel = new MainViewModel(DispatcherQueue);
         _viewModel.AppearanceChanged += _themes.ApplySettings;
@@ -71,10 +80,20 @@ public sealed partial class MainWindow : Window
         Navigation.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) =>
             PaneFooterText.Visibility = Navigation.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed);
         Root.Loaded += OnLoaded;
-        _tray = new TrayService(WinRT.Interop.WindowNative.GetWindowHandle(this), RestoreWindow, () => _ = ExitAsync(),
+        _tray = new TrayService(WinRT.Interop.WindowNative.GetWindowHandle(this), RestoreWindow, OpenSettingsFromTray, () => _ = ExitAsync(),
             () => _viewModel.ToggleRecordingCommand.Execute(null), () => (_viewModel.IsReady, _viewModel.RecordingEnabled),
             () => _viewModel.StartupStatus,
             _viewModel.RefreshStartupAsync, () => _ = _viewModel.SetStartupAsync(!_viewModel.StartupEnabled), () => _viewModel.Settings.Theme);
+        _viewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainViewModel.RecordingEnabled))
+            {
+                _tray.RefreshTooltip();
+                RecordingAction.Content = RecordingIcon.CreateForHeader(_viewModel.RecordingEnabled);
+            }
+            if (args.PropertyName == nameof(MainViewModel.SettingsVisibility)) RefreshShortcutCheck();
+        };
+        RecordingAction.Content = RecordingIcon.CreateForHeader(_viewModel.RecordingEnabled);
         _hotkey = new HotkeyService(WinRT.Interop.WindowNative.GetWindowHandle(this), () => _ = ToggleQuickHistoryAsync());
         _viewModel.RegisterShortcut = _hotkey.Register;
         _viewModel.AppearanceChanged += ApplyShortcut;
@@ -82,16 +101,19 @@ public sealed partial class MainWindow : Window
         {
             if (!_exiting && _tray.IsAvailable) { args.Cancel = true; AppWindow.Hide(); }
         };
-        Closed += (_, _) => { _hotkey.Dispose(); _quickHistory?.Shutdown(); _tray.Dispose(); _feedbackTimer.Stop(); _viewModel.Dispose(); };
+        Closed += (_, _) => { _imageWindow?.Close(); _shortcutRetry.Stop(); _hotkey.Dispose(); _quickHistory?.Shutdown(); _tray.Dispose(); _feedbackTimer.Stop(); _viewModel.Dispose(); };
         Activated += (_, args) =>
         {
-            AppTitleBar.Opacity = args.WindowActivationState == WindowActivationState.Deactivated ? .7 : 1;
-            if (args.WindowActivationState != WindowActivationState.Deactivated) _ = _viewModel.RefreshStartupAsync();
+            _isActive = args.WindowActivationState != WindowActivationState.Deactivated;
+            AppTitleBar.Opacity = _isActive ? 1 : .7;
+            if (_isActive) _ = _viewModel.RefreshStartupAsync();
+            RefreshShortcutCheck();
         };
     }
 
     private void RefreshLanguage()
     {
+        _tray.RefreshTooltip();
         UpdateCaptionState();
         _quickHistory?.RefreshLanguage();
         Feedback.IsOpen = false;
@@ -102,22 +124,27 @@ public sealed partial class MainWindow : Window
         // Other isolated fixtures must not steal the running user's shortcut.
         if (Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") is not null) return;
 #endif
-        _viewModel.SetShortcutStatus(_hotkey.Register(settings.HotkeyModifiers, settings.HotkeyKey) ? null : "ShortcutConflict");
+        _viewModel.SetShortcutConflict(!_hotkey.Register(settings.HotkeyModifiers, settings.HotkeyKey));
+        if (ShouldCheckShortcut && !_shortcutRetry.IsRunning) _shortcutRetry.Start();
+        else if (!ShouldCheckShortcut) _shortcutRetry.Stop();
+    }
+    private bool ShouldCheckShortcut => !_exiting && _isActive && _viewModel.HasShortcutConflict &&
+        _viewModel.SettingsVisibility == Visibility.Visible;
+
+    private void RefreshShortcutCheck()
+    {
+        if (ShouldCheckShortcut) ApplyShortcut(_viewModel.Settings);
+        else _shortcutRetry.Stop();
     }
     private async Task ToggleQuickHistoryAsync()
     {
-        if (_exiting || !_viewModel.IsReady) return;
-        if (_quickOpening) { _quickHistory?.Dismiss(); return; }
-        if (_quickHistory?.IsOpen == true) { _quickHistory.Dismiss(); return; }
+        if (_exiting || !_viewModel.IsReady || SettingsContent.IsCapturingShortcut) return;
+        if (_quickHistory?.IsShowing == true) { _quickHistory.Dismiss(); return; }
         var pasteTarget = PasteTarget.Capture();
-        _quickOpening = true;
         try
         {
-            var previous = _quickHistory;
-            _quickHistory = null;
-            previous?.Shutdown();
-            _quickHistory = new QuickHistoryWindow(_viewModel, pasteTarget);
-            await _quickHistory.ToggleAsync();
+            _quickHistory ??= new QuickHistoryWindow(_viewModel);
+            await _quickHistory.ShowAsync(pasteTarget);
         }
         catch (Exception ex)
         {
@@ -125,9 +152,8 @@ public sealed partial class MainWindow : Window
             if (Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT") is not null)
                 await File.WriteAllTextAsync(Path.Combine(_viewModel.Store.RootPath, "picker-errors.txt"), ex.ToString());
 #endif
-            _quickHistory?.Dismiss(); _viewModel.ReportError(ex);
+            _viewModel.ReportError(ex);
         }
-        finally { _quickOpening = false; }
     }
     private void CaptionMinimize_Click(object sender, RoutedEventArgs e)
     {
@@ -162,15 +188,16 @@ public sealed partial class MainWindow : Window
             await Diagnostics.QuickFeaturesScenario.RunAsync(_viewModel, this, Root, () => _quickHistory, NavigateForTest);
             await ExitAsync();
         }
+        else if (Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "quick-paging-check" && Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT") is not null)
+        {
+            await Diagnostics.QuickFeaturesScenario.RunPagingAsync(_viewModel);
+            await ExitAsync();
+        }
         else if (Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "startup-check" && Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT") is not null)
         {
             NavigateForTest("settings");
-            if (await Diagnostics.StartupScenario.CheckNativeAsync(_viewModel, Root))
-            {
-                await Diagnostics.TrayScenario.RunAsync(_viewModel, this, _tray);
-                _tray.RequestExitForTest();
-            }
-            else await ExitAsync();
+            try { await Diagnostics.StartupScenario.CheckNativeAsync(_viewModel, Root, _tray); }
+            finally { await ExitAsync(); }
         }
         else if (Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "chrome-check" && Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT") is not null)
         {
@@ -183,7 +210,7 @@ public sealed partial class MainWindow : Window
         }
         else if (Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "1" && Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT") is not null)
         {
-            await Diagnostics.IntegrationScenario.RunAsync(_viewModel, Root, NavigateForTest,
+            await Diagnostics.IntegrationScenario.RunAsync(_viewModel, this, Root, NavigateForTest,
                 ResizeInDips, CreateDetailDialog,
                 () => Diagnostics.BackdropScenario.RunAsync(this, _themes, Root, _viewModel.Store.RootPath), RestoreWindow,
                 setText => Diagnostics.FeatureScenario.RunAsync(_viewModel, this, _themes, Root, setText, NavigateForTest));
@@ -201,8 +228,8 @@ public sealed partial class MainWindow : Window
         }
         else if (Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "pan-check" && Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT") is not null)
         {
-            await Diagnostics.PanScenario.RunAsync(_viewModel, CreateDetailDialog);
-            await ExitAsync();
+            try { await Diagnostics.PanScenario.RunAsync(_viewModel, this, Root, CreateDetailDialog); }
+            finally { await ExitAsync(); }
         }
 #endif
     }
@@ -227,6 +254,12 @@ public sealed partial class MainWindow : Window
         finally { await ExitAsync(); }
     }
 #endif
+    private void OpenSettingsFromTray()
+    {
+        Navigation.SelectedItem = Navigation.FooterMenuItems.OfType<NavigationViewItem>().First(item => Equals(item.Tag, "settings"));
+        RestoreWindow();
+    }
+
     internal void RestoreWindow()
     {
         if (_exiting) return;
@@ -240,6 +273,8 @@ public sealed partial class MainWindow : Window
     {
         if (_exiting) return;
         _exiting = true;
+        _shortcutRetry.Stop();
+        _quickHistory?.Dismiss();
         try { await _viewModel.ShutdownAsync(); }
         catch (Exception ex) { _viewModel.ReportError(ex); }
         finally
@@ -298,32 +333,157 @@ public sealed partial class MainWindow : Window
         try
         {
             var dialog = CreateDetailDialog(item);
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary) await _viewModel.CopyAsync(item);
+            var action = await dialog.ShowAsync();
+            if (item.WebLink is { } address && action == ContentDialogResult.Primary)
+            {
+                try
+                {
+                    var options = new Windows.System.LauncherOptions { IgnoreAppUriHandlers = true };
+                    if (!await Windows.System.Launcher.LaunchUriAsync(address, options))
+                        ShowNotice(L("OpenWebLinkFailed"), true);
+                }
+                catch (System.Runtime.InteropServices.COMException) { ShowNotice(L("OpenWebLinkFailed"), true); }
+            }
+            else if (action == ContentDialogResult.Primary || action == ContentDialogResult.Secondary)
+                await _viewModel.CopyAsync(item);
         }
         finally { _dialogOpen = false; }
     }
     private ContentDialog CreateDetailDialog(RecordViewModel item)
     {
-        FrameworkElement content = item.Record.Kind == ContentKind.Text
-            ? new Views.TextDetailView(item.Record.Text ?? "")
-            : new Views.ImageDetailView(_viewModel.Store.ResolveFile(item.Record.ImagePath ?? ""));
-        content.Width = Math.Max(240, Math.Min(800, Root.ActualWidth - 112));
-        content.Height = Math.Clamp(Root.ActualHeight - 230, 180, 480);
-        if (item.Record.Kind == ContentKind.Image && item.Record.Width > 0 && item.Record.Height > 0)
+        if (item.Record.Kind == ContentKind.Image) return CreateImagePreview(item);
+        if (item.WebLink is { } address)
         {
-            var availableHeight = content.Height - 44;
-            var ratio = (double)item.Record.Width / item.Record.Height;
-            var fitWidth = Math.Min(content.Width, availableHeight * ratio);
-            content.Width = Math.Min(content.Width, Math.Max(360, fitWidth));
-            content.Height = Math.Min(content.Height, fitWidth / ratio + 44);
+            var preview = CreateLinkPreview(address, Root.ActualWidth, Root.ActualHeight);
+            preview.XamlRoot = Root.XamlRoot;
+            preview.RequestedTheme = Root.RequestedTheme;
+            return preview;
         }
+
+        FrameworkElement content = item.Record.Kind switch
+        {
+            ContentKind.Files => new Views.FileDetailView(item.Record.Formats?.Files ?? []),
+            _ => new Views.TextDetailView(item.Record.Text ?? "")
+        };
+        var compact = item.Record.Kind == ContentKind.Files;
+        content.Width = compact ? Math.Clamp(Root.ActualWidth - 112, 240, 408) : Math.Max(240, Math.Min(800, Root.ActualWidth - 112));
+        if (!compact) content.Height = Math.Clamp(Root.ActualHeight - 230, 180, 480);
+        else content.MaxHeight = Math.Clamp(Root.ActualHeight - 230, 160, 290);
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme,
-            Title = item.Record.Kind == ContentKind.Text ? L("FullText") : L("ImagePreviewFormat", item.Dimensions),
+            Title = item.DisplayKind == ContentKind.Text ? L("FullText") : item.KindLabel,
             Content = content, CloseButtonText = L("Close"), PrimaryButtonText = L("Copy"), DefaultButton = ContentDialogButton.Close
         };
-        dialog.Resources["ContentDialogMaxWidth"] = Math.Max(320, Math.Min(900, Root.ActualWidth - 64));
+        dialog.Resources["ContentDialogMaxWidth"] = compact ? content.Width + 36 : Math.Max(320, Math.Min(900, Root.ActualWidth - 64));
+        if (compact)
+        {
+            dialog.Resources["ContentDialogPadding"] = new Thickness(16);
+            dialog.Resources["ContentDialogMinHeight"] = 0d;
+        }
         return dialog;
+    }
+
+    internal static ContentDialog CreateLinkPreview(Uri address, double hostWidth, double hostHeight)
+    {
+        var width = Math.Clamp(hostWidth - 112, 240, 440);
+        var content = new ScrollViewer
+        {
+            Width = width, MaxHeight = Math.Clamp(hostHeight - 200, 80, 160),
+            HorizontalScrollMode = ScrollMode.Disabled,
+            Content = new TextBlock
+            {
+                Text = address.OriginalString, TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true
+            }
+        };
+        var dialog = new ContentDialog
+        {
+            Title = L("WebLink"), Content = content, DefaultButton = ContentDialogButton.Close,
+            PrimaryButtonText = L("OpenInBrowser"), SecondaryButtonText = L("Copy"), CloseButtonText = L("Close")
+        };
+        dialog.Resources["ContentDialogMaxWidth"] = width + 32;
+        dialog.Resources["ContentDialogMinHeight"] = 0d;
+        dialog.Resources["ContentDialogPadding"] = new Thickness(16);
+        return dialog;
+    }
+
+    private ContentDialog CreateImagePreview(RecordViewModel item)
+    {
+        var path = _viewModel.Store.ResolveFile(item.Record.ImagePath ?? "");
+        var (width, height) = ImageWindowSizing.Dialog(Root.ActualWidth, Root.ActualHeight);
+        var viewer = new ImageDetailView(path, item, () => _viewModel.CopyAsync(item), () => SaveImageAsync(path))
+        {
+            Width = Math.Max(1, width - 32), Height = Math.Max(1, height - 32)
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme,
+            Content = viewer
+        };
+        AutomationProperties.SetName(dialog, L("ImagePreviewTitle"));
+        StyleImagePreviewDialog(dialog, width);
+        viewer.CloseRequested += dialog.Hide;
+        viewer.OpenWindowRequested += bitmap =>
+        {
+            dialog.Closed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+            {
+                try { OpenImageWindow(item, path, bitmap); }
+                catch (Exception ex) { _viewModel.ReportError(ex); }
+            });
+            dialog.Hide();
+        };
+        return dialog;
+    }
+
+    internal static void StyleImagePreviewDialog(ContentDialog dialog, double width)
+    {
+        dialog.Resources["ContentDialogMaxWidth"] = width;
+        dialog.Resources["ContentDialogPadding"] = new Thickness(16);
+        // The built-in button separator otherwise draws a second bottom edge even with no buttons.
+        dialog.Resources["ContentDialogSeparatorThickness"] = new Thickness(0);
+        dialog.Resources["ContentDialogTopOverlay"] = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+    }
+
+    private void OpenImageWindow(RecordViewModel item, string path, BitmapImage bitmap)
+    {
+        var viewer = new ImageDetailView(path, item, () => _viewModel.CopyAsync(item), () => SaveImageAsync(path), bitmap)
+            { RequestedTheme = Root.RequestedTheme, IsTabStop = true };
+        var displayPath = item.ImagePathLabel;
+        var title = Path.GetFileName(string.IsNullOrEmpty(displayPath) ? path : displayPath);
+        var window = new Window { Title = title, Content = viewer };
+        viewer.CloseRequested += window.Close;
+        viewer.Loaded += (_, _) => viewer.Focus(FocusState.Programmatic);
+        window.Closed += (_, _) => { if (ReferenceEquals(_imageWindow, window)) _imageWindow = null; };
+        try
+        {
+            var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+            window.AppWindow.Move(new PointInt32(work.X + 16, work.Y + 16));
+            var (width, height) = ImageWindowSizing.Client(bitmap.PixelWidth, bitmap.PixelHeight,
+                Math.Max(1, work.Width - 24), Math.Max(1, work.Height - 64));
+            window.AppWindow.ResizeClient(new SizeInt32(width, height));
+            var size = window.AppWindow.Size;
+            window.AppWindow.Move(new PointInt32(work.X + Math.Max(0, (work.Width - size.Width) / 2),
+                work.Y + Math.Max(0, (work.Height - size.Height) / 2)));
+            _imageWindow?.Close();
+            _imageWindow = window;
+            window.Activate();
+        }
+        catch
+        {
+            window.Close();
+            throw;
+        }
+    }
+
+    private async Task SaveImageAsync(string path)
+    {
+        var source = await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+        var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = "ClipFlow" };
+        picker.FileTypeChoices.Add("PNG", [".png"]);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var destination = await picker.PickSaveFileAsync();
+        if (destination is not null && !string.Equals(source.Path, destination.Path, StringComparison.OrdinalIgnoreCase))
+            await source.CopyAndReplaceAsync(destination);
     }
 }

@@ -1,6 +1,8 @@
 # 原生云母与背景层验证
 
-发布前更新：增强后的 Mica Alt 已在最终验收中通过三种主题及实际合成窗口检查，见 [FINAL-ACCEPTANCE.md](FINAL-ACCEPTANCE.md)。以下“未测试”说明仅对应当时按要求只构建的那一轮，保留以区分历史结果。
+本文供开发和测试人员查阅，记录云母背景各轮调整及其验证范围。
+
+发布前，增强后的 Mica Alt 已通过三种主题和实际合成窗口检查，结果见 [FINAL-ACCEPTANCE.md](FINAL-ACCEPTANCE.md)。下文的“未测试”只指当时仅执行构建的那一轮。
 
 2026-10-11，Windows 11 10.0.26300.0，x64，150% DPI。
 
@@ -14,14 +16,14 @@
 
 ## 测试结果
 
-运行 `scripts/Test.ps1 -Integration -BuildOutputDirectory artifacts/mica-debug`：
+运行 `scripts/Test.ps1 -Integration -AllowDesktopInteraction -CaptureDesktopScreenshots -BuildOutputDirectory artifacts/mica-debug`。
 
 - 27 项核心检查、16 组真实 WinUI / 剪贴板集成检查通过。
 - 新进程恢复历史、收藏、主题、暂停状态与数量上限通过。
 - 托盘原生菜单、隐藏后继续记录、实际鼠标暂停/继续、恢复、重复启动与退出通过。
 - 云母支持状态为 True；浅色、深色、跟随系统均核对原生材质连接、根背景透明、导航面板透明、内容层透明度及截图背景关闭。
 - 模拟材质不可用，核对纯色回退、浅深色切换；隐藏并恢复窗口后材质连接仍存在。
-- Debug 构建 0 警告、0 错误；专项报告见 [mica-results.txt](mica-results.txt)。
+- Debug 构建 0 警告、0 错误；专项报告见 `mica-results.txt`。
 - Release x64 self-contained 发布成功，版本仍为 1.0.0.0、作者 OpticsValley。发布时 NuGet 漏洞元数据服务不可达，出现 NU1900；依赖使用已有缓存，编译成功，不计为已完成联网依赖审计。
 
 三张截图通过 GDI 读取隔离测试窗口的真实桌面合成结果，包含标题栏和 Mica，没有使用 `RenderTargetBitmap` 的纯色替代层。测试仅临时激活独立夹具窗口，不更改壁纸、透明效果、节能和辅助功能设置。

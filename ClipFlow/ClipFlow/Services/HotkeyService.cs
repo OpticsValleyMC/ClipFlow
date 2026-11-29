@@ -20,7 +20,7 @@ internal sealed class HotkeyService : IDisposable
     {
         // Keep the standard paste gesture available for the picker itself.
         if (modifiers == 2 && key == 0x56) return false;
-        if (_disposed || !_attached || modifiers is 0 or > 7 || !(key is >= 0x30 and <= 0x39 or >= 0x41 and <= 0x5A or >= 0x70 and <= 0x7A)) return false;
+        if (_disposed || !_attached || !IsSupported(modifiers, key)) return false;
         if (_id != 0 && _modifiers == modifiers && _key == key) return true;
         var next = _id == 0xCF1 ? 0xCF2 : 0xCF1;
         // Acquire the new binding before releasing the working one.
@@ -29,6 +29,8 @@ internal sealed class HotkeyService : IDisposable
         _id = next; _modifiers = modifiers; _key = key;
         return true;
     }
+    internal static bool IsSupported(uint modifiers, uint key) => modifiers is > 0 and <= 7 &&
+        key is >= 0x30 and <= 0x39 or >= 0x41 and <= 0x5A or >= 0x70 and <= 0x7A;
     internal static string Label(uint modifiers, uint key)
     {
         var prefix = ((modifiers & 2) != 0 ? "Ctrl + " : "") + ((modifiers & 1) != 0 ? "Alt + " : "") + ((modifiers & 4) != 0 ? "Shift + " : "");

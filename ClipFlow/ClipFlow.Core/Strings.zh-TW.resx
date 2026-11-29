@@ -85,10 +85,10 @@
     <data name="HistoryLoadFailed" xml:space="preserve"><value>無法讀取本機記錄，請重試。</value></data>
     <data name="Image" xml:space="preserve"><value>圖片</value></data>
     <data name="ImageLoadFailed" xml:space="preserve"><value>無法載入圖片</value></data>
-    <data name="ImagePanTip" xml:space="preserve"><value>滾輪縮放 · 按住左鍵拖曳</value></data>
+    <data name="ImagePanTip" xml:space="preserve"><value>滾輪縮放 · 放大後拖曳 · 按兩下或按 Home 符合視窗</value></data>
     <data name="ImagePathOutsideStorage" xml:space="preserve"><value>圖片路徑不在本機圖片資料夾內。</value></data>
     <data name="ImagePreviewFormat" xml:space="preserve"><value>圖片預覽 · {0}</value></data>
-    <data name="ImagePreviewHelp" xml:space="preserve"><value>原始圖片預覽，使用滑鼠滾輪縮放，按住左鍵拖曳</value></data>
+    <data name="ImagePreviewHelp" xml:space="preserve"><value>圖片預覽，使用滾輪縮放，放大後按住左鍵拖曳，按兩下或按 Home 符合視窗</value></data>
     <data name="ImageReadLimit" xml:space="preserve"><value>圖片超過讀取上限。</value></data>
     <data name="ImageRequiresLocalCopy" xml:space="preserve"><value>必須先讀取圖片並建立本機副本。</value></data>
     <data name="ImageThumbnail" xml:space="preserve"><value>圖片縮圖</value></data>
@@ -98,6 +98,7 @@
     <data name="InvalidHash" xml:space="preserve"><value>內容雜湊值無效。</value></data>
     <data name="InvalidImageDimensions" xml:space="preserve"><value>圖片尺寸無效。</value></data>
     <data name="ItemDeleted" xml:space="preserve"><value>記錄已刪除</value></data>
+    <data name="CleanupDeferred" xml:space="preserve"><value>變更已儲存。部分本機資料暫時無法清理，ClipFlow 會重試。</value></data>
     <data name="LaunchAtSignIn" xml:space="preserve"><value>登入時自動啟動</value></data>
     <data name="Light" xml:space="preserve"><value>淺色</value></data>
     <data name="LoadingHistory" xml:space="preserve"><value>正在讀取本機記錄</value></data>
@@ -152,10 +153,8 @@
     <data name="ShortcutConflict" xml:space="preserve"><value>快速鍵已被使用或無法使用，請更換組合。</value></data>
     <data name="ShortcutKey" xml:space="preserve"><value>快速鍵主鍵</value></data>
     <data name="ShortcutModifiers" xml:space="preserve"><value>快速鍵修飾鍵</value></data>
-    <data name="ShortcutReset" xml:space="preserve"><value>已還原 Alt + V</value></data>
     <data name="Shortcuts" xml:space="preserve"><value>快捷操作</value></data>
     <data name="ShortcutUnavailable" xml:space="preserve"><value>這個快速鍵已被使用或無法使用，請更換組合。</value></data>
-    <data name="ShortcutUpdated" xml:space="preserve"><value>快速鍵已更新</value></data>
     <data name="SolidBackground" xml:space="preserve"><value>純色（關閉材質）</value></data>
     <data name="SortByContent" xml:space="preserve"><value>依內容名稱排序</value></data>
     <data name="StandardMica" xml:space="preserve"><value>雲母 · 標準</value></data>
@@ -190,4 +189,40 @@
     <data name="ZoomInImage" xml:space="preserve"><value>放大圖片</value></data>
     <data name="ZoomOut" xml:space="preserve"><value>縮小</value></data>
     <data name="ZoomOutImage" xml:space="preserve"><value>縮小圖片</value></data>
+    <data name="CardsView" xml:space="preserve"><value>卡片</value></data>
+    <data name="ListView" xml:space="preserve"><value>清單</value></data>
+    <data name="GridView" xml:space="preserve"><value>格狀</value></data>
+    <data name="HistoryLayout" xml:space="preserve"><value>記錄檢視</value></data>
+    <data name="RecordingCompact" xml:space="preserve"><value>正在記錄</value></data>
+    <data name="Files" xml:space="preserve"><value>檔案和資料夾</value></data>
+    <data name="Folder" xml:space="preserve"><value>資料夾</value></data>
+    <data name="File" xml:space="preserve"><value>檔案</value></data>
+    <data name="ImagePreviewTitle" xml:space="preserve"><value>圖片預覽</value></data>
+    <data name="ImagePixelSize" xml:space="preserve"><value>{0} × {1} 像素</value></data>
+    <data name="SaveImage" xml:space="preserve"><value>另存圖片</value></data>
+    <data name="SaveImageFailed" xml:space="preserve"><value>無法儲存圖片。請檢查目標資料夾後再試一次。</value></data>
+    <data name="FilesCount" xml:space="preserve"><value>{0} 個項目</value></data>
+    <data name="MoreFiles" xml:space="preserve"><value>還有 {0} 個項目</value></data>
+    <data name="FilePathsUnavailable" xml:space="preserve"><value>無法記錄這批檔案。請從檔案總管複製具有實際路徑的檔案或資料夾。</value></data>
+    <data name="TooManyFiles" xml:space="preserve"><value>一次最多記錄 {0} 個檔案或資料夾。</value></data>
+    <data name="FileUnavailableCopy" xml:space="preserve"><value>無法複製「{0}」。它可能已移動、刪除，或目前無法存取。請從檔案總管重新複製。</value></data>
+    <data name="FileReferenceHelp" xml:space="preserve"><value>只儲存原始路徑。移動或刪除原始項目後，請從檔案總管重新複製。</value></data>
+    <data name="FileChecking" xml:space="preserve"><value>正在檢查路徑…</value></data>
+    <data name="FileUnavailable" xml:space="preserve"><value>路徑無法使用</value></data>
+    <data name="FileSize" xml:space="preserve"><value>{0:N0} 位元組</value></data>
+    <data name="EditShortcut" xml:space="preserve"><value>編輯快速鍵</value></data>
+    <data name="ShortcutCaptureHelp" xml:space="preserve"><value>按下新的組合鍵，然後儲存。按 Esc 取消。</value></data>
+    <data name="ShortcutInvalidKeys" xml:space="preserve"><value>請同時按下 Ctrl、Alt 或 Shift 和一個字母、數字或 F1–F11。</value></data>
+    <data name="FileSizeUnknown" xml:space="preserve"><value>大小未知</value></data>
+    <data name="ImageFilesSkipped" xml:space="preserve"><value>有 {0} 張圖片無法讀取，未加入歷史記錄。</value></data>
+    <data name="ClipboardStillBusy" xml:space="preserve"><value>剪貼簿正被其他應用程式占用，請稍後再試。</value></data>
+    <data name="MeasureFolder" xml:space="preserve"><value>計算大小</value></data>
+    <data name="MeasuringFolder" xml:space="preserve"><value>正在計算大小…</value></data>
+    <data name="TrayRecording" xml:space="preserve"><value>正在記錄剪貼簿</value></data>
+    <data name="TrayPaused" xml:space="preserve"><value>記錄已暫停</value></data>
+    <data name="OpenImageWindow" xml:space="preserve"><value>在新視窗中開啟</value></data>
+    <data name="PlainTextUnavailable" xml:space="preserve"><value>這筆記錄沒有可複製的純文字。</value></data>
+    <data name="WebLink" xml:space="preserve"><value>網頁連結</value></data>
+    <data name="OpenInBrowser" xml:space="preserve"><value>在瀏覽器中開啟</value></data>
+    <data name="OpenWebLinkFailed" xml:space="preserve"><value>無法在預設瀏覽器中開啟此連結。</value></data>
 </root>

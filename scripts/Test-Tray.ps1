@@ -1,37 +1,25 @@
 param(
     [string]$BuildOutputDirectory,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$AllowDesktopInteraction,
+    [switch]$AllowClipboardOverwrite,
+    [switch]$CaptureDesktopScreenshots
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ClipFlow.TestSupport.ps1')
+Assert-ClipFlowDesktopOptIn -Allowed:$AllowDesktopInteraction
 $repoPath = Split-Path $PSScriptRoot -Parent
+$testPath = Join-Path $repoPath ('artifacts/tray-' + [Guid]::NewGuid().ToString('N'))
 if (!$BuildOutputDirectory) {
-    $BuildOutputDirectory = Join-Path $repoPath 'artifacts/tray-debug'
+    if ($SkipBuild) { throw '-SkipBuild requires -BuildOutputDirectory pointing to a Debug build.' }
+    $BuildOutputDirectory = Join-Path $testPath 'build'
 }
 $buildPath = [IO.Path]::GetFullPath($BuildOutputDirectory)
-if (!$SkipBuild) {
-    & (Join-Path $PSScriptRoot 'Build.ps1') -OutputDirectory $buildPath
-}
+if (!$SkipBuild) { & (Join-Path $PSScriptRoot 'Build.ps1') -OutputDirectory $buildPath }
 
-$testPath = Join-Path $repoPath ('artifacts/tray-' + [Guid]::NewGuid().ToString('N'))
-$oldData = $env:CLIPFLOW_TEST_DATA_ROOT
-$oldTest = $env:CLIPFLOW_SELF_TEST
-try {
-    $env:CLIPFLOW_TEST_DATA_ROOT = $testPath
-    $env:CLIPFLOW_SELF_TEST = 'tray-check'
-    $fixture = Start-Process -FilePath (Join-Path $buildPath 'ClipFlow.exe') -PassThru -WindowStyle Hidden
-    if (!$fixture.WaitForExit(30000)) {
-        $fixture.Kill()
-        throw "Tray test timed out. Reports: $testPath"
-    }
-    $report = Get-Content -LiteralPath (Join-Path $testPath 'tray-results.txt')
-    $report
-    if ($report -notcontains 'SUCCESS' -or $fixture.ExitCode -ne 0) {
-        throw "Tray test failed. Reports: $testPath"
-    }
-    Write-Output 'PASS: tray Exit drains pending saves and terminates the isolated process'
-    Write-Output "Tray screenshots and report: $testPath"
-} finally {
-    $env:CLIPFLOW_TEST_DATA_ROOT = $oldData
-    $env:CLIPFLOW_SELF_TEST = $oldTest
+Invoke-ClipFlowDesktopTest -UsesClipboard -AllowClipboardOverwrite:$AllowClipboardOverwrite `
+    -CaptureDesktopScreenshots:$CaptureDesktopScreenshots -Run {
+    Invoke-ClipFlowFixture (Join-Path $buildPath 'ClipFlow.exe') 'tray-check' $testPath 'tray-results.txt' 30000
+    Write-Output "Tray report: $testPath"
 }

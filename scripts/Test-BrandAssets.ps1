@@ -18,7 +18,8 @@ function Assert-Brand([bool]$condition, [string]$message) {
 
 Add-Type -AssemblyName System.Drawing
 
-$version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $repoPath $Executable))
+$exePath = if ([IO.Path]::IsPathRooted($Executable)) { $Executable } else { Join-Path $repoPath $Executable }
+$version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exePath)
 [xml]$props = Get-Content -LiteralPath (Join-Path $repoPath 'ClipFlow/Directory.Build.props')
 $expectedVersion=[string]$props.Project.PropertyGroup.FileVersion
 
@@ -31,8 +32,6 @@ Assert-Brand (
     $version.CompanyName -eq 'OpticsValley' -and
     $version.ProductName -eq 'ClipFlow'
 ) 'Executable author/company is OpticsValley and product is ClipFlow'
-
-[xml]$props = Get-Content -LiteralPath (Join-Path $repoPath 'ClipFlow/Directory.Build.props')
 
 Assert-Brand (
     $props.Project.PropertyGroup.Authors -eq 'OpticsValley' -and
@@ -135,5 +134,8 @@ try {
 }
 
 $report.Add('SUCCESS')
-$report | Set-Content -LiteralPath (Join-Path $repoPath 'docs/brand-results.txt') -Encoding utf8
+$reportDirectory = Join-Path $repoPath ('artifacts/brand-check-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $reportDirectory | Out-Null
+$report | Set-Content -LiteralPath (Join-Path $reportDirectory 'brand-results.txt') -Encoding utf8
 $report
+Write-Output "Brand validation report: $reportDirectory/brand-results.txt"

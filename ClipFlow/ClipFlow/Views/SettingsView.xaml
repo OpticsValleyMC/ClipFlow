@@ -6,12 +6,7 @@
                 <Grid ColumnSpacing="16">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
                     <TextBlock Text="{Binding Value, Source={StaticResource L_DisplayLanguage}}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    <ComboBox x:Name="LanguageBox" Grid.Column="1" SelectedIndex="{Binding LanguageIndex}" SelectionChanged="Language_Changed" IsEnabled="{Binding CanChangeLanguage}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_DisplayLanguage}}">
-                        <ComboBoxItem Content="{Binding Value, Source={StaticResource L_FollowSystem}}"/>
-                        <ComboBoxItem Content="简体中文"/>
-                        <ComboBoxItem Content="繁體中文"/>
-                        <ComboBoxItem Content="English"/>
-                    </ComboBox>
+                    <ComboBox x:Name="LanguageBox" Grid.Column="1" SelectedIndex="{Binding LanguageIndex}" SelectionChanged="Language_Changed" IsEnabled="{Binding CanChangeLanguage}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_DisplayLanguage}}" ItemTemplate="{StaticResource LocalizedComboBoxItemTemplate}"/>
                 </Grid>
             </Border>
             <TextBlock Text="{Binding Value, Source={StaticResource L_Appearance}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
@@ -19,7 +14,9 @@
                 <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
                     <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_AppTheme}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_ThemeHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
                     <ComboBox Grid.Column="1" SelectedIndex="{Binding ThemeIndex, Mode=TwoWay}" SelectionChanged="Theme_Changed" IsEnabled="{Binding IsReady}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_AppTheme}}">
-                        <ComboBoxItem Content="{Binding Value, Source={StaticResource L_FollowSystem}}"/><ComboBoxItem Content="{Binding Value, Source={StaticResource L_Light}}"/><ComboBoxItem Content="{Binding Value, Source={StaticResource L_Dark}}"/>
+                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_FollowSystem}"/>
+                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Light}"/>
+                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Dark}"/>
                     </ComboBox>
                 </Grid>
             </Border>
@@ -27,34 +24,66 @@
                 <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
                     <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_Background}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_BackgroundHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
                     <ComboBox x:Name="BackdropBox" Grid.Column="1" SelectedIndex="{Binding BackdropIndex, Mode=TwoWay}" SelectionChanged="Backdrop_Changed" IsEnabled="{Binding IsReady}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_Background}}">
-                        <ComboBoxItem Content="{Binding Value, Source={StaticResource L_SolidBackground}}"/><ComboBoxItem Content="{Binding Value, Source={StaticResource L_SubtleMica}}"/><ComboBoxItem Content="{Binding Value, Source={StaticResource L_StandardMica}}"/><ComboBoxItem Content="{Binding Value, Source={StaticResource L_StrongMica}}"/>
+                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SolidBackground}"/>
+                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SubtleMica}"/>
+                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_StandardMica}"/>
+                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_StrongMica}"/>
                     </ComboBox>
                 </Grid>
             </Border>
             <TextBlock Text="{Binding Value, Source={StaticResource L_Shortcuts}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
             <Border Style="{StaticResource SettingCardStyle}">
-                <StackPanel Spacing="10">
-                    <TextBlock Text="{Binding Value, Source={StaticResource L_PanelShortcut}}" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding ShortcutLabel}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <TextBlock Text="{Binding Value, Source={StaticResource L_PanelShortcutHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <ComboBox x:Name="ShortcutModifiers" SelectedIndex="0" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ShortcutModifiers}}">
-                            <ComboBoxItem Content="Alt" Tag="1"/><ComboBoxItem Content="Ctrl" Tag="2"/><ComboBoxItem Content="Ctrl + Alt" Tag="3"/><ComboBoxItem Content="Alt + Shift" Tag="5"/><ComboBoxItem Content="Ctrl + Shift" Tag="6"/><ComboBoxItem Content="Ctrl + Alt + Shift" Tag="7"/>
-                        </ComboBox>
-                        <ComboBox x:Name="ShortcutKey" MinWidth="76" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ShortcutKey}}"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button Content="{Binding Value, Source={StaticResource L_Save}}" Click="Shortcut_Save" IsEnabled="{Binding IsReady}"/>
-                        <Button Content="{Binding Value, Source={StaticResource L_RestoreDefaultShortcut}}" Click="Shortcut_Reset" IsEnabled="{Binding IsReady}"/>
-                    </StackPanel>
-                    <TextBlock Text="{Binding ShortcutStatus}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
+                <StackPanel Spacing="8">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE765;" FontSize="19" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Value, Source={StaticResource L_PanelShortcut}}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding Value, Source={StaticResource L_PanelShortcutHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+                        <Button Grid.Column="2" IsEnabled="{Binding IsReady}" Content="{Binding ShortcutLabel}" CornerRadius="18" Padding="12,5"
+                            VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_EditShortcut}}">
+                            <Button.ContentTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
+                                        <FontIcon Glyph="&#xE70F;" FontSize="13"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </Button.ContentTemplate>
+                            <Button.Flyout>
+                                <Flyout x:Name="ShortcutFlyout" Opened="Shortcut_Opened" Closed="Shortcut_Closed">
+                                    <StackPanel Width="300" Spacing="10">
+                                        <TextBlock Text="{Binding Value, Source={StaticResource L_EditShortcut}}" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding Value, Source={StaticResource L_ShortcutCaptureHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <TextBox x:Name="ShortcutCapture" IsReadOnly="True" PreviewKeyDown="Shortcut_KeyDown"
+                                            AutomationProperties.Name="{Binding Value, Source={StaticResource L_EditShortcut}}"/>
+                                        <TextBlock x:Name="ShortcutHint" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <Button x:Name="ShortcutResetButton" Click="Shortcut_Reset" Content="{Binding Value, Source={StaticResource L_RestoreDefaultShortcut}}"/>
+                                            <Button x:Name="ShortcutSaveButton" Grid.Column="1" Style="{StaticResource AccentButtonStyle}"
+                                                Click="Shortcut_Save" Content="{Binding Value, Source={StaticResource L_Save}}"/>
+                                        </Grid>
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                    </Grid>
+                    <TextBlock Margin="36,0,0,0" Text="{Binding ShortcutStatus}" Visibility="{Binding ShortcutStatusVisibility}" TextWrapping="Wrap"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
                 </StackPanel>
             </Border>
-            <TextBlock Text="{Binding Value, Source={StaticResource L_Startup}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
             <Border Style="{StaticResource SettingCardStyle}">
-                <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_LaunchAtSignIn}}" FontWeight="SemiBold"/><TextBlock Text="{Binding StartupDescription}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-                    <ToggleSwitch x:Name="StartupToggle" Grid.Column="1" IsOn="{Binding StartupEnabled, Mode=TwoWay}" IsEnabled="{Binding CanChangeStartup}" Toggled="Startup_Toggled" OnContent="{Binding Value, Source={StaticResource L_Enabled}}" OffContent="{Binding Value, Source={StaticResource L_Disabled}}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_LaunchAtSignIn}}"/>
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE7E8;" FontSize="18" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Value, Source={StaticResource L_LaunchAtSignIn}}" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding StartupDescription}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    </StackPanel>
+                    <ToggleSwitch x:Name="StartupToggle" Grid.Column="2" MinWidth="0" IsOn="{Binding StartupEnabled, Mode=TwoWay}" IsEnabled="{Binding CanChangeStartup}" Toggled="Startup_Toggled"
+                        OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_LaunchAtSignIn}}"/>
                 </Grid>
             </Border>
             <TextBlock Text="{Binding Value, Source={StaticResource L_ClipboardItems}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>

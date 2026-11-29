@@ -85,10 +85,10 @@
     <data name="HistoryLoadFailed" xml:space="preserve"><value>无法读取本地记录，请重试</value></data>
     <data name="Image" xml:space="preserve"><value>图片</value></data>
     <data name="ImageLoadFailed" xml:space="preserve"><value>图片无法加载</value></data>
-    <data name="ImagePanTip" xml:space="preserve"><value>滚轮缩放 · 按住左键拖动</value></data>
+    <data name="ImagePanTip" xml:space="preserve"><value>滚轮缩放 · 放大后拖动 · 双击或按 Home 适应窗口</value></data>
     <data name="ImagePathOutsideStorage" xml:space="preserve"><value>图片路径超出本地图片目录。</value></data>
     <data name="ImagePreviewFormat" xml:space="preserve"><value>图片预览 · {0}</value></data>
-    <data name="ImagePreviewHelp" xml:space="preserve"><value>原始图片预览，滚动鼠标滚轮缩放，按住鼠标左键拖动</value></data>
+    <data name="ImagePreviewHelp" xml:space="preserve"><value>图片预览，使用滚轮缩放，放大后按住左键拖动，双击或按 Home 适应窗口</value></data>
     <data name="ImageReadLimit" xml:space="preserve"><value>图片超过读取上限。</value></data>
     <data name="ImageRequiresLocalCopy" xml:space="preserve"><value>图片必须先读取为本地副本，不能仅保存来源路径。</value></data>
     <data name="ImageThumbnail" xml:space="preserve"><value>图片缩略图</value></data>
@@ -98,6 +98,7 @@
     <data name="InvalidHash" xml:space="preserve"><value>无效内容哈希。</value></data>
     <data name="InvalidImageDimensions" xml:space="preserve"><value>图片尺寸无效。</value></data>
     <data name="ItemDeleted" xml:space="preserve"><value>记录已删除</value></data>
+    <data name="CleanupDeferred" xml:space="preserve"><value>更改已保存。部分本地数据暂时无法清理，ClipFlow 会重试。</value></data>
     <data name="LaunchAtSignIn" xml:space="preserve"><value>开机自启动</value></data>
     <data name="Light" xml:space="preserve"><value>浅色</value></data>
     <data name="LoadingHistory" xml:space="preserve"><value>正在读取本地记录</value></data>
@@ -152,10 +153,8 @@
     <data name="ShortcutConflict" xml:space="preserve"><value>快捷键已被占用或不可用，请更换组合</value></data>
     <data name="ShortcutKey" xml:space="preserve"><value>快捷键主键</value></data>
     <data name="ShortcutModifiers" xml:space="preserve"><value>快捷键修饰键</value></data>
-    <data name="ShortcutReset" xml:space="preserve"><value>已恢复 Alt + V</value></data>
     <data name="Shortcuts" xml:space="preserve"><value>快捷操作</value></data>
     <data name="ShortcutUnavailable" xml:space="preserve"><value>此快捷键已被占用或不可用，请换一个组合</value></data>
-    <data name="ShortcutUpdated" xml:space="preserve"><value>快捷键已更新</value></data>
     <data name="SolidBackground" xml:space="preserve"><value>纯色（关闭材质）</value></data>
     <data name="SortByContent" xml:space="preserve"><value>按内容名称排序</value></data>
     <data name="StandardMica" xml:space="preserve"><value>云母 · 标准</value></data>
@@ -164,7 +163,7 @@
     <data name="Startup" xml:space="preserve"><value>开机启动</value></data>
     <data name="StartupDisabledByPolicy" xml:space="preserve"><value>开机启动已被系统策略禁用</value></data>
     <data name="StartupDisabledByUser" xml:space="preserve"><value>已在 Windows 中禁用，请到任务管理器的“启动应用”中重新启用 ClipFlow</value></data>
-    <data name="StartupDisabledHelp" xml:space="preserve"><value>登录 Windows 后在托盘启动，不打扰当前工作</value></data>
+    <data name="StartupDisabledHelp" xml:space="preserve"><value>登录 Windows 后在托盘启动</value></data>
     <data name="StartupEnabledByPolicy" xml:space="preserve"><value>开机启动由系统策略启用，无法在应用中更改</value></data>
     <data name="StartupEnabledHelp" xml:space="preserve"><value>登录 Windows 后在托盘启动，可在任务管理器的“启动应用”中管理</value></data>
     <data name="StartupReadFailed" xml:space="preserve"><value>暂时无法读取开机启动状态，请在 Windows 设置的“应用 → 启动”中检查</value></data>
@@ -190,4 +189,40 @@
     <data name="ZoomInImage" xml:space="preserve"><value>放大图片</value></data>
     <data name="ZoomOut" xml:space="preserve"><value>缩小</value></data>
     <data name="ZoomOutImage" xml:space="preserve"><value>缩小图片</value></data>
+    <data name="CardsView" xml:space="preserve"><value>卡片</value></data>
+    <data name="ListView" xml:space="preserve"><value>列表</value></data>
+    <data name="GridView" xml:space="preserve"><value>网格</value></data>
+    <data name="HistoryLayout" xml:space="preserve"><value>记录视图</value></data>
+    <data name="RecordingCompact" xml:space="preserve"><value>正在记录</value></data>
+    <data name="Files" xml:space="preserve"><value>文件和文件夹</value></data>
+    <data name="Folder" xml:space="preserve"><value>文件夹</value></data>
+    <data name="File" xml:space="preserve"><value>文件</value></data>
+    <data name="ImagePreviewTitle" xml:space="preserve"><value>图片预览</value></data>
+    <data name="ImagePixelSize" xml:space="preserve"><value>{0} × {1} 像素</value></data>
+    <data name="SaveImage" xml:space="preserve"><value>另存图片</value></data>
+    <data name="SaveImageFailed" xml:space="preserve"><value>无法保存图片。请检查目标文件夹后重试。</value></data>
+    <data name="FilesCount" xml:space="preserve"><value>{0} 个项目</value></data>
+    <data name="MoreFiles" xml:space="preserve"><value>还有 {0} 个项目</value></data>
+    <data name="FilePathsUnavailable" xml:space="preserve"><value>无法记录这批文件。请从资源管理器复制有实际路径的文件或文件夹。</value></data>
+    <data name="TooManyFiles" xml:space="preserve"><value>一次最多记录 {0} 个文件或文件夹。</value></data>
+    <data name="FileUnavailableCopy" xml:space="preserve"><value>无法复制「{0}」。它可能已被移动、删除，或当前无法访问。请从资源管理器重新复制。</value></data>
+    <data name="FileReferenceHelp" xml:space="preserve"><value>只保存原路径。移动或删除原项目后，请从资源管理器重新复制。</value></data>
+    <data name="FileChecking" xml:space="preserve"><value>正在检查路径…</value></data>
+    <data name="FileUnavailable" xml:space="preserve"><value>路径不可用</value></data>
+    <data name="FileSize" xml:space="preserve"><value>{0:N0} 字节</value></data>
+    <data name="EditShortcut" xml:space="preserve"><value>编辑快捷键</value></data>
+    <data name="ShortcutCaptureHelp" xml:space="preserve"><value>按下新的组合键，然后保存。按 Esc 取消。</value></data>
+    <data name="ShortcutInvalidKeys" xml:space="preserve"><value>请同时按下 Ctrl、Alt 或 Shift 和一个字母、数字或 F1–F11。</value></data>
+    <data name="FileSizeUnknown" xml:space="preserve"><value>大小未知</value></data>
+    <data name="ImageFilesSkipped" xml:space="preserve"><value>有 {0} 张图片无法读取，未添加到历史记录。</value></data>
+    <data name="ClipboardStillBusy" xml:space="preserve"><value>剪贴板正被其他应用占用，请稍后重试。</value></data>
+    <data name="MeasureFolder" xml:space="preserve"><value>计算大小</value></data>
+    <data name="MeasuringFolder" xml:space="preserve"><value>正在计算大小…</value></data>
+    <data name="TrayRecording" xml:space="preserve"><value>正在记录剪贴板</value></data>
+    <data name="TrayPaused" xml:space="preserve"><value>记录已暂停</value></data>
+    <data name="OpenImageWindow" xml:space="preserve"><value>在新窗口中打开</value></data>
+    <data name="PlainTextUnavailable" xml:space="preserve"><value>这条记录没有可复制的纯文本。</value></data>
+    <data name="WebLink" xml:space="preserve"><value>网页链接</value></data>
+    <data name="OpenInBrowser" xml:space="preserve"><value>在浏览器中打开</value></data>
+    <data name="OpenWebLinkFailed" xml:space="preserve"><value>无法在默认浏览器中打开此链接。</value></data>
 </root>

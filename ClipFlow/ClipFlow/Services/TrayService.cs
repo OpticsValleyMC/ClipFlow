@@ -9,11 +9,11 @@ namespace ClipFlow.Services;
 internal sealed class TrayService : IDisposable
 {
     internal const uint CallbackMessage = 0x8000 + 71;
-    internal const uint OpenCommand = 0xCF01, ExitCommand = 0xCF02, ToggleRecordingCommand = 0xCF03, ToggleStartupCommand = 0xCF04;
+    internal const uint OpenCommand = 0xCF01, ExitCommand = 0xCF02, ToggleRecordingCommand = 0xCF03, ToggleStartupCommand = 0xCF04, SettingsCommand = 0xCF05;
     private const uint ShowMenuMessage = 0x8000 + 72;
     private const uint IconId = 1;
     private readonly IntPtr _window, _icon, _menuWindow;
-    private readonly Action _open, _exit, _toggleRecording;
+    private readonly Action _open, _exit, _toggleRecording, _openSettings;
     private readonly Func<(bool Ready, bool Recording)> _recordingState;
     private readonly Func<StartupSnapshot> _startupState;
     private readonly Func<Task> _refreshStartup;
@@ -27,11 +27,11 @@ internal sealed class TrayService : IDisposable
     public bool IsAvailable { get; private set; }
     internal static string VersionLabel => AppInfo.VersionLabel;
 
-    public TrayService(IntPtr window, Action open, Action exit, Action toggleRecording,
+    public TrayService(IntPtr window, Action open, Action openSettings, Action exit, Action toggleRecording,
         Func<(bool Ready, bool Recording)> recordingState, Func<StartupSnapshot> startupState,
         Func<Task> refreshStartup, Action toggleStartup, Func<ThemeMode> theme)
     {
-        _window = window; _open = open; _exit = exit; _callback = WindowProc;
+        _window = window; _open = open; _openSettings = openSettings; _exit = exit; _callback = WindowProc;
         _toggleRecording = toggleRecording; _recordingState = recordingState;
         _startupState = startupState; _refreshStartup = refreshStartup; _toggleStartup = toggleStartup; _theme = theme;
         // WinUI's hidden main window cannot reliably own an active native menu.
@@ -49,14 +49,41 @@ internal sealed class TrayService : IDisposable
     {
         Size = (uint)Marshal.SizeOf<NotifyIconData>(), Window = _window, Id = IconId,
         Flags = 1 | 2 | 4 | 0x80, Callback = CallbackMessage, Icon = _icon,
-        Tip = VersionLabel, Info = "", InfoTitle = ""
+        Tip = Tooltip, Info = "", InfoTitle = ""
     };
+    private string Tooltip
+    {
+        get
+        {
+            var (ready, recording) = _recordingState();
+            return $"ClipFlow V{AppInfo.Version}\n{L(!ready ? "RecordingUnavailable" : recording ? "TrayRecording" : "TrayPaused")}";
+        }
+    }
+    internal void RefreshTooltip()
+    {
+        if (!IsAvailable || _disposed) return;
+        var data = Data();
+        data.Flags = 4 | 0x80; // NIF_TIP | NIF_SHOWTIP
+        if (Shell_NotifyIcon(1, ref data))
+        {
+#if DEBUG
+            TooltipForTest = data.Tip;
+#endif
+        }
+    }
     private void AddIcon()
     {
         if (_disposed || !_subclassed || _icon == IntPtr.Zero || _menuWindow == IntPtr.Zero) return;
         var data = Data();
         IsAvailable = Shell_NotifyIcon(0, ref data);
-        if (IsAvailable) { data.Version = 4; _version4 = Shell_NotifyIcon(4, ref data); }
+        if (IsAvailable)
+        {
+            data.Version = 4;
+            _version4 = Shell_NotifyIcon(4, ref data);
+#if DEBUG
+            TooltipForTest = data.Tip;
+#endif
+        }
     }
     private IntPtr WindowProc(IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam, UIntPtr id, UIntPtr data)
     {
@@ -83,6 +110,7 @@ internal sealed class TrayService : IDisposable
             {
                 var command = (uint)wParam.ToUInt64() & 0xFFFF;
                 if (command == OpenCommand) { _open(); return IntPtr.Zero; }
+                if (command == SettingsCommand) { _openSettings(); return IntPtr.Zero; }
                 if (command == ExitCommand) { _exit(); return IntPtr.Zero; }
                 if (command == ToggleRecordingCommand) { if (_recordingState().Ready) _toggleRecording(); return IntPtr.Zero; }
                 if (command == ToggleStartupCommand) { if (_startupState().CanChange) _toggleStartup(); return IntPtr.Zero; }
@@ -103,6 +131,9 @@ internal sealed class TrayService : IDisposable
             !state.Ready ? L("RecordingUnavailable") : state.Recording ? L("PauseRecording") : L("ResumeRecording"));
         var startup = _startupState();
         AppendMenu(menu, (startup.CanChange ? 0u : 0x3u) | (startup.Enabled ? 0x8u : 0u), ToggleStartupCommand, L("LaunchAtSignIn"));
+        AppendMenu(menu, 0x800, 0, null);
+        AppendMenu(menu, 0, SettingsCommand, L("Settings"));
+        AppendMenu(menu, 0x800, 0, null);
         AppendMenu(menu, 0, ExitCommand, L("Exit"));
         return menu;
     }
@@ -122,7 +153,6 @@ internal sealed class TrayService : IDisposable
         if (menu == IntPtr.Zero) return;
         _menuOpen = true;
 #if DEBUG
-        ActiveMenuForTest = menu;
         LastMenuCommandForTest = 0;
 #endif
         uint command;
@@ -142,12 +172,9 @@ internal sealed class TrayService : IDisposable
             ShowWindow(_menuWindow, 0);
             DestroyMenu(menu);
             _menuOpen = false;
-#if DEBUG
-            ActiveMenuForTest = IntPtr.Zero;
-#endif
         }
         if (_disposed) return;
-        if (command is OpenCommand or ExitCommand or ToggleRecordingCommand or ToggleStartupCommand)
+        if (command is OpenCommand or ExitCommand or ToggleRecordingCommand or ToggleStartupCommand or SettingsCommand)
             PostMessage(_window, 0x111, new UIntPtr(command), IntPtr.Zero);
         else { var data = Data(); Shell_NotifyIcon(3, ref data); }
     }
@@ -234,24 +261,23 @@ internal sealed class TrayService : IDisposable
         return CreateIconFromResourceEx(bytes, (uint)bytes.Length, true, 0x30000, size, size, 0);
     }
 #if DEBUG
-    private IntPtr ActiveMenuForTest { get; set; }
+    internal string TooltipForTest { get; private set; } = "";
     internal uint LastMenuCommandForTest { get; private set; }
     internal string? LastMenuErrorForTest { get; private set; }
-    internal async Task<(int X, int Y)> MenuItemCenterForTestAsync(uint position)
+    internal async Task<(int X, int Y, IntPtr Window)> MenuItemCenterForTestAsync(uint position)
     {
         if (_fluentMenu?.IsMenuOpen == true)
         {
-            var result = new TaskCompletionSource<(int X, int Y)>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _fluentMenu.DispatcherQueue.TryEnqueue(() =>
+            var menu = _fluentMenu;
+            var result = new TaskCompletionSource<(int X, int Y, IntPtr Window)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!menu.DispatcherQueue.TryEnqueue(async () =>
             {
-                try { result.SetResult(_fluentMenu.CommandCenter(position switch { 2 => OpenCommand, 3 => ToggleRecordingCommand, 4 => ToggleStartupCommand, _ => ExitCommand })); }
+                try { result.SetResult(await menu.CommandCenterAsync(position switch { 2 => OpenCommand, 3 => ToggleRecordingCommand, 4 => ToggleStartupCommand, 5 => SettingsCommand, _ => ExitCommand })); }
                 catch (Exception ex) { result.SetException(ex); }
-            });
+            })) throw new InvalidOperationException("标准托盘菜单窗口已关闭。");
             return await result.Task.WaitAsync(TimeSpan.FromSeconds(2));
         }
-        if (ActiveMenuForTest == IntPtr.Zero || !GetMenuItemRect(IntPtr.Zero, ActiveMenuForTest, position, out var rect))
-            throw new InvalidOperationException("原生菜单项尚未显示。");
-        return ((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2);
+        throw new InvalidOperationException("标准托盘菜单项尚未显示。");
     }
     internal IntPtr MenuOwnerForTest => _fluentMenu?.NativeHandle ?? _menuWindow;
     internal bool FluentMenuOpenForTest => _fluentMenu?.IsMenuOpen == true;
@@ -276,6 +302,7 @@ internal sealed class TrayService : IDisposable
     }
     internal void RequestRestoreForTest() => PostMessage(_window, CallbackMessage, UIntPtr.Zero, new IntPtr(0x400 | (IconId << 16)));
     internal void RequestExitForTest() => PostMessage(_window, 0x111, new UIntPtr(ExitCommand), IntPtr.Zero);
+    internal void RequestStartupToggleForTest() => PostMessage(_window, 0x111, new UIntPtr(ToggleStartupCommand), IntPtr.Zero);
     internal void RecreateForTest()
     {
         var data = Data(); Shell_NotifyIcon(2, ref data);
@@ -286,7 +313,7 @@ internal sealed class TrayService : IDisposable
         var menu = CreateMenu();
         try
         {
-            return new[] { 0u, 2u, 3u, 4u, 5u }.Select(position =>
+            return new[] { 0u, 2u, 3u, 4u, 6u, 8u }.Select(position =>
             {
                 var text = new System.Text.StringBuilder(128);
                 GetMenuString(menu, position, text, text.Capacity, 0x400);
@@ -298,7 +325,6 @@ internal sealed class TrayService : IDisposable
     [StructLayout(LayoutKind.Sequential)] private struct IconIdentifier { public uint Size; public IntPtr Window; public uint Id; public Guid Guid; }
     [DllImport("shell32")] private static extern int Shell_NotifyIconGetRect(ref IconIdentifier identifier, out Rect rect);
     [DllImport("user32", CharSet = CharSet.Unicode, EntryPoint = "GetMenuStringW")] private static extern int GetMenuString(IntPtr menu, uint item, System.Text.StringBuilder text, int count, uint flags);
-    [DllImport("user32")] private static extern bool GetMenuItemRect(IntPtr window, IntPtr menu, uint position, out Rect rect);
 #endif
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct NotifyIconData
     {

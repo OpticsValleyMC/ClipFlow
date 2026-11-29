@@ -5,57 +5,122 @@ namespace ClipFlow.Diagnostics;
 
 internal static class NativePointer
 {
-    internal static async Task HoverAsync(IntPtr window, FrameworkElement element)
+    internal static async Task HoverAsync(IntPtr window, FrameworkElement element, Func<Task> capture)
     {
-        var point = Center(window, element); Move(point.X, point.Y); await Task.Delay(180);
+        using var cursor = new TestCursor(window, Center(window, element), () => GetForegroundWindow() == window);
+        await Task.Delay(180);
+        cursor.Verify();
+        await capture();
     }
+
     internal static async Task WheelAsync(IntPtr window, FrameworkElement element, int delta)
     {
-        var point = Center(window, element); Move(point.X, point.Y);
-        var input = Mouse(0x800); input.Data.Mouse.Data = unchecked((uint)delta);
-        if (SendInput(1, [input], Marshal.SizeOf<Input>()) != 1) throw new IOException("鼠标滚轮输入失败");
+        using var cursor = new TestCursor(window, Center(window, element), () => GetForegroundWindow() == window);
+        cursor.Verify();
+        var input = Mouse(0x800);
+        input.Data.Mouse.Data = unchecked((uint)delta);
+        if (Send(input) != 1) throw new IOException("鼠标滚轮输入失败。");
         await Task.Delay(80);
     }
-    internal static (int X, int Y) Center(IntPtr window, FrameworkElement element)
-    {
-        var position = element.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(element.ActualWidth / 2, element.ActualHeight / 2));
-        var scale = element.XamlRoot.RasterizationScale;
-        var point = new Point { X = (int)Math.Round(position.X * scale), Y = (int)Math.Round(position.Y * scale) };
-        if (!ClientToScreen(window, ref point) || GetAncestor(WindowFromPoint(point), 2) != window)
-            throw new InvalidOperationException("测试控件被其他窗口遮挡，停止输入");
-        return (point.X, point.Y);
-    }
-    internal static async Task ClickAsync(IntPtr window, FrameworkElement element)
+
+    internal static Task ClickAsync(IntPtr window, FrameworkElement element)
     {
         var point = Center(window, element);
-        Move(point.X, point.Y);
-        if (SendInput(2, [Mouse(2), Mouse(4)], Marshal.SizeOf<Input>()) != 2) throw new IOException("鼠标点击失败");
+        return ClickAsync(window, point.X, point.Y, () => GetForegroundWindow() == window);
+    }
+
+    internal static async Task ClickAsync(IntPtr window, int x, int y, Func<bool> hasFocus)
+    {
+        using var cursor = new TestCursor(window, new Point(x, y), hasFocus);
+        cursor.Verify();
+        var sent = Send(Mouse(2), Mouse(4));
+        if (sent != 2)
+        {
+            if (sent == 1) Send(Mouse(4));
+            throw new IOException("鼠标点击失败。");
+        }
         await Task.Delay(120);
     }
+
     internal static async Task DragAsync(IntPtr window, FrameworkElement element, int dx, int dy)
     {
         var point = Center(window, element);
+        // Native caption dragging enters a modal loop on the test window's UI thread.
         await Task.Run(async () =>
         {
-            Move(point.X, point.Y);
-            SendInput(1, [Mouse(2)], Marshal.SizeOf<Input>());
+            using var cursor = new TestCursor(window, point, () => GetForegroundWindow() == window);
+            cursor.Verify();
+            if (Send(Mouse(2)) != 1) throw new IOException("鼠标按下失败。");
             try
             {
-                for (var i = 1; i <= 10; i++) { await Task.Delay(20); Move(point.X + dx * i / 10, point.Y + dy * i / 10); }
+                for (var i = 1; i <= 10; i++)
+                {
+                    await Task.Delay(20);
+                    cursor.Move(new Point(point.X + dx * i / 10, point.Y + dy * i / 10));
+                }
             }
-            finally { SendInput(1, [Mouse(4)], Marshal.SizeOf<Input>()); }
+            finally { Send(Mouse(4)); }
         });
         await Task.Delay(100);
     }
-    private static void Move(int x, int y)
+
+    private sealed class TestCursor : IDisposable
     {
-        var input = Mouse(0xC001);
-        input.Data.Mouse.X = (x - GetSystemMetrics(76)) * 65535 / Math.Max(1, GetSystemMetrics(78) - 1);
-        input.Data.Mouse.Y = (y - GetSystemMetrics(77)) * 65535 / Math.Max(1, GetSystemMetrics(79) - 1);
-        if (SendInput(1, [input], Marshal.SizeOf<Input>()) != 1) throw new IOException("鼠标移动失败");
+        private readonly Func<bool> _hasFocus;
+        private readonly IntPtr _target;
+        private readonly Point _original;
+        private Point _last;
+
+        internal TestCursor(IntPtr target, Point point, Func<bool> hasFocus)
+        {
+            _target = target;
+            _hasFocus = hasFocus;
+            if (!hasFocus() || !HitsTarget(point) || new[] { 1, 2, 4, 5, 6 }.Any(key => GetAsyncKeyState(key) < 0)
+                || !GetCursorPos(out _original))
+                throw new InvalidOperationException("测试窗口失去焦点、被遮挡或鼠标正在使用，停止输入。");
+            SetPosition(point);
+        }
+
+        internal void Verify(bool verifyHit = true)
+        {
+            if (!_hasFocus() || !GetCursorPos(out var current) || current != _last || (verifyHit && !HitsTarget(current)))
+                throw new InvalidOperationException("鼠标或焦点已离开测试目标，停止输入。");
+        }
+
+        internal void Move(Point point)
+        {
+            Verify(verifyHit: false);
+            SetPosition(point);
+        }
+
+        private bool HitsTarget(Point point) => GetAncestor(WindowFromPoint(point), 2) == _target;
+
+        private void SetPosition(Point point)
+        {
+            if (!SetCursorPos(point.X, point.Y)) throw new IOException("鼠标移动失败。");
+            _last = point;
+        }
+
+        public void Dispose()
+        {
+            GetWindowThreadProcessId(GetForegroundWindow(), out var owner);
+            if (owner == Environment.ProcessId && GetCursorPos(out var current) && current == _last)
+                SetCursorPos(_original.X, _original.Y);
+        }
     }
+
+    private static Point Center(IntPtr window, FrameworkElement element)
+    {
+        var position = element.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(element.ActualWidth / 2, element.ActualHeight / 2));
+        var scale = element.XamlRoot.RasterizationScale;
+        var point = new Point((int)Math.Round(position.X * scale), (int)Math.Round(position.Y * scale));
+        if (!ClientToScreen(window, ref point)) throw new IOException("无法读取测试控件的屏幕位置。");
+        return point;
+    }
+
+    private static uint Send(params Input[] inputs) => SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
     private static Input Mouse(uint flags) => new() { Data = new Data { Mouse = new MouseInput { Flags = flags } } };
-    [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private record struct Point(int X, int Y);
     [StructLayout(LayoutKind.Sequential)] private struct Input { public uint Type; public Data Data; }
     [StructLayout(LayoutKind.Explicit)] private struct Data { [FieldOffset(0)] public MouseInput Mouse; [FieldOffset(0)] public KeyboardInput Keyboard; }
     [StructLayout(LayoutKind.Sequential)] private struct MouseInput { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
@@ -63,6 +128,10 @@ internal static class NativePointer
     [DllImport("user32")] private static extern bool ClientToScreen(IntPtr window, ref Point point);
     [DllImport("user32")] private static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32")] private static extern bool GetCursorPos(out Point point);
     [DllImport("user32")] private static extern uint SendInput(uint count, Input[] inputs, int size);
-    [DllImport("user32")] private static extern int GetSystemMetrics(int index);
 }

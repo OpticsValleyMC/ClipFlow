@@ -2,6 +2,8 @@ using ClipFlow.Core;
 
 if (args.Length == 3 && args[0] == "--hold-clipboard")
 {
+    if (Environment.GetEnvironmentVariable("CLIPFLOW_TEST_ALLOW_CLIPBOARD") != "1")
+        throw new InvalidOperationException("Run the clipboard fixture through the opt-in integration test.");
     ClipboardLockFixture.Run(args[1], int.Parse(args[2]));
     return;
 }
@@ -42,6 +44,105 @@ try
     Check(string.Concat(Enumerable.Range(0, boundaries.Count).Select(boundaries.GetPage)) == "abc😀\r\nxyz"
         && Enumerable.Range(0, boundaries.Count).All(i => !char.IsLowSurrogate(boundaries.GetPage(i)[0]) && !char.IsHighSurrogate(boundaries.GetPage(i)[^1])), "page boundaries preserve surrogate pairs and CRLF");
     Check(TextPages.Preview(longText).Length <= 513 && new TextPages("").GetPage(0) == "", "list preview is bounded and empty details remain valid");
+
+    var formatStore = new HistoryStore(Path.Combine(parent, "mixed formats"));
+    await formatStore.InitializeAsync();
+    FileReference[] references = [new(Path.Combine(parent, "计划.pdf"), false), new(Path.Combine(parent, "资料"), true)];
+    var files = await formatStore.SaveAsync(ClipboardFormats.FromFiles(references), 500);
+    await formatStore.SetFavoriteAsync(files.Id, true);
+    references[0] = references[0] with { SizeBytes = 1536 };
+    var fileCopy = await formatStore.SaveAsync(ClipboardFormats.FromFiles(references), 500);
+    Check(fileCopy.Id == files.Id && fileCopy.IsFavorite && !Directory.EnumerateFiles(formatStore.ImagesPath).Any(),
+        "file and folder selections deduplicate and store paths without creating managed files");
+    const string url = "https://example.test/主题?q=a%20b#part";
+    const string copiedUrl = "  " + url + "\r\n";
+    var link = await formatStore.SaveAsync(ClipboardFormats.FromText(copiedUrl)!, 500);
+    Check(ClipboardFormats.GetWebLink(copiedUrl)?.OriginalString == url
+        && ClipboardFormats.GetWebLink("http://localhost:8080/page")?.Port == 8080,
+        "only the URL is passed to the browser, with its path, query and fragment intact");
+    Check(new[] { "https://", "file://example.test/notes.txt", "javascript:alert(1)", "see https://example.test",
+            "https://example.test/a b", "https://example.test/\nhttps://second.test", "https://example.test/\0a",
+            "https://example.test\\wrong", "https://example.test/%no", "https://example.test@another.test" }
+        .All(value => ClipboardFormats.GetWebLink(value) is null),
+        "non-web protocols, prose and ambiguous addresses stay ordinary text");
+    Check(link is { Kind: ContentKind.Text, Text: copiedUrl, Formats: null }
+        && (await formatStore.SaveAsync(ClipboardFormats.FromText(copiedUrl)!, 500)).Id == link.Id,
+        "links preserve the literal clipboard text and share text deduplication");
+    await formatStore.SaveLayoutAsync(HistoryLayout.Grid);
+    var reopenedFormats = new HistoryStore(formatStore.RootPath);
+    await reopenedFormats.InitializeAsync();
+    Check((await reopenedFormats.FindAsync(files.Id))?.Formats?.Files?.SequenceEqual(references) == true
+        && references[0].Describe() == "PDF · 1.5 KB"
+        && (await reopenedFormats.LoadPageAsync("计划.pdf", true)).Items.Single().Metadata is { Kind: ContentKind.Files, Formats: null },
+        "file types, paths and sizes survive restart, and search doesn't load the file payload in the quick panel");
+    var linkRow = (await reopenedFormats.LoadHistoryIndexAsync()).Single(row => row.Id == link.Id);
+    var prose = await reopenedFormats.SaveAsync(Text(url + new string('a', 2048) + " and a note"), 500);
+    var quickRows = (await reopenedFormats.LoadPageAsync("", false)).Items;
+    Check(HistoryPreview.FromRecord(linkRow).WebLink?.OriginalString == url
+        && quickRows.Single(row => row.Metadata.Id == link.Id).WebLink?.OriginalString == url
+        && quickRows.Single(row => row.Metadata.Id == prose.Id).WebLink is null,
+        "both history paths recognize saved links and ignore truncated text that resembles a URL");
+    Check((await reopenedFormats.LoadSettingsAsync()).Layout == HistoryLayout.Grid, "view mode survives restart");
+    await reopenedFormats.DeleteAsync(files.Id);
+    Check(await reopenedFormats.FindAsync(files.Id) is null, "removing a file-reference record removes it from history");
+
+    var pickerStore = new HistoryStore(Path.Combine(parent, "quick-history"));
+    await pickerStore.InitializeAsync();
+    var olderMatch = await pickerStore.SaveAsync(Text(longText + " PREVIEW-KEY K"), 500);
+    await pickerStore.SetFavoriteAsync(olderMatch.Id, true);
+    var embeddedNul = await pickerStore.SaveAsync(Text("first\0" + new string('界', 800)), 500);
+    using (var db = new NativeSqlite(pickerStore.DatabasePath))
+    {
+        // Put several equal timestamps on either side of the first page boundary.
+        db.Execute("""
+            WITH RECURSIVE sample(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM sample WHERE n<87)
+            INSERT INTO entries(id,kind,text,hash,created_at,copied_at)
+            SELECT printf('tie-%03d',n),0,'recent search word '||n,'sample-'||n,1,?
+            FROM sample
+            """, embeddedNul.CopiedAt.ToUnixTimeMilliseconds() + 1);
+    }
+    var latest = await pickerStore.LoadPageAsync("", false);
+    var middle = await pickerStore.LoadPageAsync("", false, latest.Next);
+    var tail = await pickerStore.LoadPageAsync("", false, middle.Next);
+    var allPreviews = latest.Items.Concat(middle.Items).Concat(tail.Items).ToArray();
+    Check(latest.Items.Count == 40 && middle.Items.Count == 40 && tail.Items.Count == 9 && tail.Next is null
+        && allPreviews.Select(row => row.Metadata.Id).SequenceEqual((await pickerStore.LoadAsync()).Select(row => row.Id)),
+        "history pages visit equal timestamps in stable order without skips or duplicates");
+    Check(allPreviews.All(row => row.Metadata.Text is null && row.Text!.Length <= 513)
+        && allPreviews.Single(row => row.Metadata.Id == embeddedNul.Id).Text == TextPages.Preview(embeddedNul.Text!)
+        && allPreviews.Last().Text == TextPages.Preview(olderMatch.Text!),
+        "preview pages bound text and preserve Unicode and embedded NUL");
+    var matchPage = await pickerStore.LoadPageAsync("preview-key", false);
+    Check(matchPage.Items.Single() is { } found && found.Metadata.Id == olderMatch.Id
+        && found.Text!.Contains("PREVIEW-KEY K") && (await pickerStore.FindAsync(found.Metadata.Id))?.Text == olderMatch.Text,
+        "full-text search reaches beyond the first page and opens the original text by ID");
+    var searchPage = await pickerStore.LoadPageAsync("SEARCH WORD", false);
+    var nextMatches = await pickerStore.LoadPageAsync("SEARCH WORD", false, searchPage.Next);
+    Check(searchPage.Items.Count == 40 && nextMatches.Items.Count == 40
+        && !searchPage.Items.Select(row => row.Metadata.Id).Intersect(nextMatches.Items.Select(row => row.Metadata.Id)).Any()
+        && (await pickerStore.LoadPageAsync("", true)).Items.Single().Metadata.Id == olderMatch.Id,
+        "search and favorites page over the full history");
+    using (var cancelPage = new CancellationTokenSource())
+    {
+        cancelPage.Cancel();
+        var canceledPage = false;
+        try { await pickerStore.LoadPageAsync("search", false, cancellationToken: cancelPage.Token); }
+        catch (OperationCanceledException) { canceledPage = true; }
+        Check(canceledPage, "obsolete page reads can be canceled");
+    }
+    var copiedAt = await pickerStore.TouchAsync(olderMatch.Id);
+    var afterCopy = await pickerStore.LoadPageAsync("", false);
+    Check(copiedAt == afterCopy.Items[0].Metadata.CopiedAt && afterCopy.Items[0].Metadata.Id == olderMatch.Id
+        && afterCopy.Revision > latest.Revision && await pickerStore.TouchAsync("missing") is null,
+        "copy recency updates one record, invalidates the first page and never recreates a missing record");
+    await pickerStore.DeleteAsync(olderMatch.Id);
+    Check(pickerStore.Revision > matchPage.Revision && await pickerStore.FindAsync(olderMatch.Id) is null,
+        "a committed deletion invalidates the cached page and removes its copy source");
+    var revisionBeforeClear = pickerStore.Revision;
+    await pickerStore.ClearAsync(false);
+    Check(pickerStore.Revision > revisionBeforeClear && (await pickerStore.LoadPageAsync("", false)).Items.Count == 0,
+        "clearing history invalidates its preview snapshot");
+
     await store.SaveSettingsAsync(new AppSettings(ThemeMode.Dark, false, 20));
     var restarted = new HistoryStore(store.RootPath);
     await restarted.InitializeAsync();
@@ -78,6 +179,80 @@ try
     Check((await store.LoadAsync()).Count(r => r.Kind == ContentKind.Image) == 1, "image deduplication");
     await store.DeleteAsync(image.Id);
     Check(!Directory.EnumerateFiles(store.ImagesPath).Any(), "image delete removes original and thumbnail");
+
+    var imageStore = new HistoryStore(Path.Combine(parent, "image-reuse-and-cleanup"));
+    await imageStore.InitializeAsync();
+    var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP3sAAAAASUVORK5CYII=");
+    var capture = new CapturedContent(ContentKind.Image, null, hash, Width: 1, Height: 1, ImagePng: png, ThumbnailPng: png);
+    var originalImage = await imageStore.SaveAsync(capture, 500);
+    Check(originalImage.Formats?.Image is { SourcePath: null, LocalBytes: { } savedBytes } && savedBytes == (ulong)png.Length,
+        "a bitmap records the actual size of its saved copy");
+    var originalFile = imageStore.ResolveFile(originalImage.ImagePath!);
+    var thumbnailFile = imageStore.ResolveFile(originalImage.ThumbnailPath!);
+    await imageStore.SetFavoriteAsync(originalImage.Id, true);
+    await imageStore.SetPinnedAsync(originalImage.Id, true);
+    var writeTime = File.GetLastWriteTimeUtc(originalFile);
+    using (File.Open(originalFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+    {
+        var source = new ImageFileDetails(Path.Combine(parent, "source.webp"), 1777);
+        var reused = await imageStore.TryReuseImageAsync(hash, 500, source: source);
+        Check(reused?.Updated is { IsFavorite: true, IsPinned: true } reusedImage && reusedImage.Id == originalImage.Id
+            && reusedImage.CopiedAt > originalImage.CopiedAt && File.GetLastWriteTimeUtc(originalFile) == writeTime,
+            "duplicate PNG updates recency and keeps the existing assets, favorite and pin");
+        _ = await imageStore.TryReuseImageAsync(hash, 500);
+        Check((await imageStore.LoadHistoryIndexAsync()).Single().Formats?.Image ==
+            source with { LocalBytes = (ulong)png.Length }, "deduplicated images keep the original path and real file size in the history index");
+    }
+    File.Delete(thumbnailFile);
+    var beforeRepair = imageStore.Revision;
+    Check(await imageStore.TryReuseImageAsync(hash, 500) is null && imageStore.Revision == beforeRepair,
+        "a missing thumbnail requires encoding without changing the saved record");
+    var repaired = await imageStore.SaveAsync(capture, 500);
+    await File.WriteAllBytesAsync(originalFile, [1, 2, 3]);
+    Check(repaired.Id == originalImage.Id && File.Exists(thumbnailFile) && await imageStore.TryReuseImageAsync(hash, 500) is null,
+        "recapture repairs a missing asset and rejects an incomplete PNG");
+    await imageStore.SaveAsync(capture, 500);
+
+    using (File.Open(originalFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+    {
+        var deletion = await imageStore.DeleteAsync(originalImage.Id);
+        var saved = await imageStore.SaveChangeAsync(Text("committed with deferred cleanup"), 500);
+        var settingsChange = await imageStore.SaveSettingsAsync(new AppSettings(ThemeMode.Dark));
+        Check(deletion.RemovedIds.SequenceEqual([originalImage.Id]) && saved.Updated is not null
+            && saved.PreviousRevision == deletion.Revision && settingsChange.Revision == saved.Revision
+            && imageStore.CleanupPending && File.Exists(originalFile) && !File.Exists(thumbnailFile)
+            && (await imageStore.LoadSettingsAsync()).Theme == ThemeMode.Dark,
+            "a locked image cannot make a committed delete, capture or settings change report a failure");
+    }
+    await imageStore.SaveSettingsAsync(new AppSettings(ThemeMode.Light));
+    Check(!imageStore.CleanupPending && !File.Exists(originalFile), "the next write retries deferred image cleanup");
+    await imageStore.SaveAsync(capture, 500);
+    using (File.Open(originalFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+    {
+        var clear = await imageStore.ClearAsync(allData: false);
+        Check(clear.Cleared && clear.CleanupPending && (await imageStore.LoadAsync()).Count == 0,
+            "clear commits the empty history while a locked asset awaits cleanup");
+    }
+    Check(!await imageStore.RetryPendingCleanupAsync() && !File.Exists(originalFile),
+        "deferred cleanup can complete without another history mutation");
+
+    var changes = new HistoryStore(Path.Combine(parent, "incremental-history"));
+    await changes.InitializeAsync();
+    var oldest = await changes.SaveAsync(Text("oldest"), 10);
+    for (var i = 0; i < 9; i++) await changes.SaveAsync(Text("delta fixture " + i), 10);
+    var replacement = await changes.SaveChangeAsync(Text("newest"), 10);
+    var marked = await changes.SetFavoriteAsync(replacement.Updated!.Id);
+    Check(replacement.RemovedIds.SequenceEqual([oldest.Id]) && replacement.Updated.Text == "newest"
+        && marked.PreviousRevision == replacement.Revision && marked.Updated?.IsFavorite == true
+        && (await changes.LoadAsync()).Count == 10, "insert, retention and favorite mutations return authoritative deltas");
+    var appearance = await changes.SaveSettingsAsync(new AppSettings(ThemeMode.Dark, HistoryLimit: 500));
+    Check(appearance.Revision == marked.Revision && appearance.RemovedIds.Count == 0, "appearance settings leave the history revision unchanged");
+    await changes.SaveAsync(Text("above the limit first"), 500);
+    await changes.SaveAsync(Text("above the limit second"), 500);
+    var lowerLimit = await changes.SaveSettingsAsync(new AppSettings(ThemeMode.Dark, HistoryLimit: 10));
+    Check(lowerLimit.RemovedIds.Count == 2 && (await changes.LoadAsync()).Count == 10,
+        "lowering the retention limit prunes and returns just the evicted records");
+
     for (var i = 0; i < 25; i++) await store.SaveAsync(Text("prune " + i), 10);
     Check((await store.LoadAsync()).Count == 10, "retention cap");
     await store.ClearAsync(false);
@@ -92,12 +267,15 @@ try
         db.Execute("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)");
         db.Execute("INSERT INTO entries VALUES('old',0,'legacy','legacy-hash',NULL,0,0,1,2,1)");
         db.Execute("INSERT INTO entries VALUES('new',0,'legacy','legacy-hash',NULL,0,0,1,3,0)");
+        db.Execute("INSERT INTO entries VALUES('url',0,'https://example.test/legacy','link-hash',NULL,0,0,1,1,1)");
         db.Execute("INSERT INTO settings VALUES('theme','Dark')");
         db.Execute("PRAGMA user_version=1");
     }
     await migration.InitializeAsync();
     var migrated = await migration.LoadAsync();
-    Check(migrated.Count == 1 && migrated[0].Id == "new" && migrated[0].IsFavorite && migrated[0].Text == "legacy", "v1 migration preserves newest content and merges favorite");
+    Check(migrated.Count == 2 && migrated[0].Id == "new" && migrated[0].IsFavorite && migrated[0].Text == "legacy", "v1 migration preserves newest content and merges favorite");
+    Check(migrated.Single(r => r.Id == "url") is { Kind: ContentKind.Text, IsFavorite: true },
+        "schema upgrade leaves saved URLs as text and preserves favorites");
     Check((await migration.LoadSettingsAsync()).Theme == ThemeMode.Dark, "migration preserves settings");
     using (var db = new NativeSqlite(migration.DatabasePath)) Check(db.Scalar("PRAGMA user_version") == HistoryStore.SchemaVersion, "schema version");
     var v2 = new HistoryStore(Path.Combine(parent, "v2 migration"));
@@ -150,7 +328,7 @@ try
     using (var db = new NativeSqlite(migration.DatabasePath)) db.Execute("PRAGMA user_version=99");
     var rejected = false;
     try { await new HistoryStore(migration.RootPath).InitializeAsync(); } catch (InvalidDataException) { rejected = true; }
-    using (var db = new NativeSqlite(migration.DatabasePath)) Check(rejected && db.Scalar("SELECT COUNT(*) FROM entries") == 1, "future schema rejected without data loss");
+    using (var db = new NativeSqlite(migration.DatabasePath)) Check(rejected && db.Scalar("SELECT COUNT(*) FROM entries") == migrated.Count, "future schema rejected without data loss");
     var broken = new HistoryStore(Path.Combine(parent, "broken"));
     Directory.CreateDirectory(broken.RootPath);
     var damaged = new byte[] { 0, 1, 2, 3, 4 };
@@ -164,13 +342,41 @@ try
     var result = await RetryPolicy.RunAsync(() => { if (++attempts < 3) throw new IOException(); return Task.FromResult(42); }, e => e is IOException);
     Check(result == 42 && attempts == 3, "temporary failure recovers");
     attempts = 0;
+    var busyThenReady = await RetryPolicy.TryRunAsync(() => Task.FromResult((++attempts == 3, attempts)));
+    Check(busyThenReady is (true, 3), "clipboard busy can recover without throwing");
+    attempts = 0;
+    var alwaysBusy = await RetryPolicy.TryRunAsync(() => Task.FromResult((false, ++attempts)));
+    Check(alwaysBusy is (false, 4), "persistent clipboard busy stops after four attempts without throwing");
+    attempts = 0;
     try { await RetryPolicy.RunAsync<int>(() => { attempts++; throw new IOException(); }, _ => true); } catch (IOException) { }
     Check(attempts == 4, "persistent failure has bounded retries");
     attempts = 0;
     try { await RetryPolicy.RunAsync<int>(() => { attempts++; throw new InvalidDataException(); }, _ => false); } catch (InvalidDataException) { }
     Check(attempts == 1, "unsupported format is not retried");
-    var canceled = new CancellationTokenSource(); canceled.Cancel();
-    try { await RetryPolicy.RunAsync(() => Task.FromResult(0), _ => true, canceled.Token); } catch (OperationCanceledException) { passed++; Console.WriteLine("PASS: cancellation"); }
+    using var canceled = new CancellationTokenSource();
+    canceled.Cancel();
+    var observedCancellation = false;
+    var ranCanceledAttempt = false;
+    try { await RetryPolicy.RunAsync(() => { ranCanceledAttempt = true; return Task.FromResult(0); }, _ => true, canceled.Token); }
+    catch (OperationCanceledException) { observedCancellation = true; }
+    Check(observedCancellation && !ranCanceledAttempt, "a canceled retry does not start the operation");
+    var viewport = new ImageViewport(800, 600, 1254, 1254);
+    var centered = viewport.Bound(0, 0, viewport.FitScale);
+    Check(centered == (112, 12) && viewport.Bound(-500, -500, 1) == (-454, -500)
+        && new ImageViewport(800, 600, 20, 4000).FitScale == .144,
+        "preview fits square and tall images, centers the short axis and clamps panning");
+    var zoomed = viewport.ZoomAt(-230, -300, 1, 1.25, 400, 300);
+    Check(zoomed == (-387.5, -450) && viewport.ZoomAt(zoomed.X, zoomed.Y, 1.25, 1, 400, 300) == (-230, -300),
+        "zoom in and out keeps the same image pixel under the pointer");
+    var roomyDialog = ImageWindowSizing.Dialog(1500, 1000);
+    var smallDialog = ImageWindowSizing.Dialog(760, 560);
+    Check(roomyDialog.Width == 900 && smallDialog.Width == 712
+        && Math.Abs(smallDialog.Width / smallDialog.Height - 1.618) < .001,
+        "image preview dialog keeps its golden ratio and fits a small host");
+    Check(ImageWindowSizing.Client(640, 480, 1600, 900) == (640, 480)
+        && ImageWindowSizing.Client(4000, 2000, 1600, 900) == (1600, 800),
+        "standalone preview uses actual image dimensions unless the work area is too small");
+
     Console.WriteLine($"{passed} checks passed.");
 }
 finally

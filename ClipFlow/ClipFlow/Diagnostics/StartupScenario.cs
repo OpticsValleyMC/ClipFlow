@@ -18,7 +18,7 @@ internal static class StartupScenario
         for (var i = 0; i < 60; i++) { if (condition()) return; await Task.Delay(100); }
         throw new TimeoutException("启动功能验收未完成。");
     }
-    internal static async Task<bool> CheckNativeAsync(MainViewModel vm, FrameworkElement root)
+    internal static async Task CheckNativeAsync(MainViewModel vm, FrameworkElement root, TrayService tray)
     {
         var report = new List<string>();
         StartupTask? task = null;
@@ -49,6 +49,12 @@ internal static class StartupScenario
             await vm.SetStartupAsync(false);
             Assert(task.State == StartupTaskState.Disabled && !vm.StartupEnabled, "关闭开机启动没有同步到 Windows。");
             report.Add("PASS: disabling in the application disables the actual Windows task");
+            Assert(tray.HasShellIcon(), "验收包未注册系统托盘图标。");
+            tray.RequestStartupToggleForTest();
+            await WaitAsync(() => vm.StartupEnabled && task.State == StartupTaskState.Enabled && toggle.IsOn);
+            tray.RequestStartupToggleForTest();
+            await WaitAsync(() => !vm.StartupEnabled && task.State == StartupTaskState.Disabled && !toggle.IsOn);
+            report.Add("PASS: tray startup command changes the native StartupTask and synchronizes Settings");
             report.Add("SUCCESS");
         }
         catch (Exception ex) { report.Add("FAIL: " + ex); }
@@ -58,7 +64,6 @@ internal static class StartupScenario
             if (task?.State == StartupTaskState.Enabled) task.Disable();
             await File.WriteAllLinesAsync(Path.Combine(vm.Store.RootPath, "startup-results.txt"), report);
         }
-        return report.Contains("SUCCESS");
     }
     internal static async Task CheckBackgroundAsync(MainViewModel vm, MainWindow window, TrayService tray, ThemeService themes)
     {
@@ -73,8 +78,7 @@ internal static class StartupScenario
             report.Add("PASS: startup activation path initializes storage and tray without showing the main window");
             var marker = "ClipFlow silent startup fixture " + Guid.NewGuid();
             var package = new DataPackage(); package.SetText(marker);
-            Assert(Clipboard.SetContentWithOptions(package, new ClipboardContentOptions { IsAllowedInHistory = true, IsRoamable = false }), "写入后台启动测试剪贴板失败。");
-            Clipboard.Flush();
+            await ClipboardFixture.WriteAsync(package);
             await WaitAsync(() => vm.Records.Any(r => r.Record.Text == marker));
             Assert(!IsWindowVisible(hwnd), "后台采集弹出了窗口。");
             report.Add("PASS: real clipboard text is persisted while the never-shown main window remains hidden");

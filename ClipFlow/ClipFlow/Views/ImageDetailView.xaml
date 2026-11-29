@@ -1,27 +1,73 @@
 <UserControl x:Class="ClipFlow.Views.ImageDetailView"
- xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid RowSpacing="12">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-        <ContentControl x:Name="ZoomControls" IsEnabled="False" IsTabStop="False" HorizontalContentAlignment="Stretch">
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button x:Name="FitButton" Content="{Binding Value, Source={StaticResource L_FitImage}}" Click="Fit_Click"/>
-            <Button x:Name="ActualButton" Content="100%" Click="Actual_Click" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ActualImageSize}}"/>
-            <Button x:Name="ZoomOutButton" Content="−" Width="40" Click="ZoomOut_Click" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ZoomOutImage}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_ZoomOut}}"/>
-            <Button x:Name="ZoomInButton" Content="+" Width="40" Click="ZoomIn_Click" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ZoomInImage}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_ZoomIn}}"/>
-            <TextBlock x:Name="ZoomLabel" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-          </StackPanel>
-        </ContentControl>
-        <Border Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}" CornerRadius="4">
-            <Grid>
-                <ScrollViewer x:Name="PreviewScroll" ZoomMode="Enabled" MinZoomFactor="0.1" MaxZoomFactor="8"
-                    HorizontalScrollMode="Enabled" VerticalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
-                    VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ViewChanged="Scroll_ViewChanged">
-                    <Image x:Name="OriginalImage" Stretch="Fill" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ImagePreviewHelp}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_ImagePanTip}}"/>
-                </ScrollViewer>
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:views="using:ClipFlow.Views">
+    <UserControl.Resources>
+        <Style x:Key="ViewerButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Width" Value="38"/>
+            <Setter Property="Height" Value="36"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid x:Name="ViewerLayout" RowSpacing="10" PreviewKeyDown="Viewer_KeyDown">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid x:Name="PreviewHeading" ColumnSpacing="12" RowSpacing="3">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="36"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBlock x:Name="PreviewTitle" Text="{Binding Value, Source={StaticResource L_ImagePreviewTitle}}" Margin="2,0,0,0"
+                FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="2,0,0,0" Spacing="3">
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <TextBlock x:Name="PixelLabel" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    <TextBlock Text="{Binding ImageSizeLabel}" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </StackPanel>
+                <TextBlock Text="{Binding ImagePathLabel}" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"
+                    ToolTipService.ToolTip="{Binding ImagePathLabel}" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="ClosePreviewButton" Style="{StaticResource ViewerButtonStyle}" Click="ClosePreview_Click"
+                HorizontalAlignment="Right" VerticalAlignment="Center"
+                AutomationProperties.Name="{Binding Value, Source={StaticResource L_Close}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_Close}}">
+                <FontIcon Glyph="&#xE8BB;" FontSize="14"/>
+            </Button>
+        </Grid>
+        <Grid Grid.Row="1">
+                <Canvas x:Name="PreviewSurface" Background="Transparent" SizeChanged="Preview_SizeChanged"
+                    ManipulationMode="TranslateX,TranslateY,Scale" ManipulationDelta="Preview_ManipulationDelta"
+                    AutomationProperties.Name="{Binding Value, Source={StaticResource L_ImagePreviewHelp}}">
+                    <Canvas.Clip><RectangleGeometry/></Canvas.Clip>
+                    <Image x:Name="OriginalImage" Stretch="Uniform" IsHitTestVisible="False"/>
+                </Canvas>
                 <ProgressRing x:Name="LoadingRing" IsActive="True" Width="32" Height="32" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 <TextBlock x:Name="Failure" Text="{Binding Value, Source={StaticResource L_ImageUnavailable}}" TextWrapping="Wrap" TextAlignment="Center"
                     Margin="24" Visibility="Collapsed" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-            </Grid>
-        </Border>
+        </Grid>
+        <Grid x:Name="PreviewToolbar" Grid.Row="2" ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <ContentControl x:Name="ZoomControls" IsEnabled="False" IsTabStop="False">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button x:Name="ZoomOutButton" Style="{StaticResource ViewerButtonStyle}" FontSize="17" Content="−" Click="ZoomOut_Click" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ZoomOutImage}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_ZoomOut}}"/>
+                    <TextBlock x:Name="ZoomLabel" MinWidth="52" FontSize="14" TextAlignment="Center" VerticalAlignment="Center"
+                        ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_ImagePanTip}}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    <Button x:Name="ZoomInButton" Style="{StaticResource ViewerButtonStyle}" FontSize="17" Content="+" Click="ZoomIn_Click" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ZoomInImage}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_ZoomIn}}"/>
+                </StackPanel>
+            </ContentControl>
+            <TextBlock Grid.Column="1" x:Name="ActionStatus" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                ToolTipService.ToolTip="{Binding Text, ElementName=ActionStatus}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5">
+                <Button x:Name="OpenWindowButton" IsEnabled="False" Height="36" Padding="10,0" Click="OpenWindow_Click"
+                    AutomationProperties.Name="{Binding Value, Source={StaticResource L_OpenImageWindow}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_OpenImageWindow}}">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <PathIcon Width="16" Height="16" VerticalAlignment="Center"
+                            Data="M 2,4 H 9 V 5.5 H 3.5 V 12.5 H 10.5 V 7 H 12 V 14 H 2 Z M 9,2 H 14 V 7 H 12.5 V 4.6 L 7.6,9.5 L 6.5,8.4 L 11.4,3.5 H 9 Z"/>
+                        <TextBlock Text="{Binding Value, Source={StaticResource L_OpenImageWindow}}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="SaveButton" IsEnabled="False" Style="{StaticResource ViewerButtonStyle}" Click="Save_Click"
+                    AutomationProperties.Name="{Binding Value, Source={StaticResource L_SaveImage}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_SaveImage}}"><FontIcon Glyph="&#xE896;" FontSize="16"/></Button>
+                <Button x:Name="CopyButton" IsEnabled="False" Style="{StaticResource ViewerButtonStyle}" Click="Copy_Click"
+                    views:CopyFeedback.IsCopied="{Binding IsCopied}" AutomationProperties.Name="{Binding CopyLabel}" ToolTipService.ToolTip="{Binding CopyLabel}"><FontIcon Glyph="{Binding CopyGlyph}" FontSize="16"/></Button>
+            </StackPanel>
+        </Grid>
     </Grid>
 </UserControl>

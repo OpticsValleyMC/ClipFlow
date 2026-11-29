@@ -60,6 +60,19 @@ namespace ClipFlow
         /// <param name="args">Details about the launch request and process.</param>
         protected override async void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
         {
+#if DEBUG
+            if (Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT") is { } previewRoot
+                && Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "preview-controls")
+            {
+                try
+                {
+                    UiLanguage.Apply(AppLanguage.SimplifiedChinese);
+                    await Diagnostics.PreviewControlsScenario.RunAsync(previewRoot);
+                }
+                finally { Exit(); }
+                return;
+            }
+#endif
             try
             {
 #if DEBUG
@@ -77,6 +90,7 @@ namespace ClipFlow
                         throw new InvalidDataException("验收激活参数不属于当前独立包。");
                     Environment.SetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT", root);
                     Environment.SetEnvironmentVariable("CLIPFLOW_SELF_TEST", payload.Mode);
+                    Environment.SetEnvironmentVariable("CLIPFLOW_TEST_DESKTOP_SCREENSHOTS", payload.CaptureDesktopScreenshots ? "1" : null);
                     if (payload.Mode == "background-check")
                     {
                         var fixture = new ClipFlow.Core.HistoryStore(root);
@@ -147,7 +161,7 @@ namespace ClipFlow
         }
 
 #if DEBUG
-        private sealed record AcceptanceLaunch(string Mode, string Root);
+        private sealed record AcceptanceLaunch(string Mode, string Root, bool CaptureDesktopScreenshots = false);
 #endif
     }
 }

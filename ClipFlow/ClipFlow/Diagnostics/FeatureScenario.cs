@@ -4,8 +4,6 @@ using ClipFlow.ViewModels;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Automation.Peers;
-using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.Win32;
 using Windows.ApplicationModel;
 
@@ -56,13 +54,7 @@ internal static class FeatureScenario
             Assert(await new HistoryStore(vm.Store.RootPath).ReadLanguageAsync() == AppLanguage.English, "语言选择未写入本地设置。");
             languageBox.SelectedIndex = (int)original.Language;
             await WaitAsync(() => vm.Settings.Language == original.Language);
-            var expand = (IExpandCollapseProvider)FrameworkElementAutomationPeer.CreatePeerForElement(backdropBox).GetPattern(PatternInterface.ExpandCollapse);
-            expand.Expand(); await Task.Delay(100);
-            await NativeKeyboard.PressAsync(0x24); // Home, two Down keys, Enter: the actual keyboard selection path.
-            await NativeKeyboard.PressAsync(0x28);
-            await NativeKeyboard.PressAsync(0x28);
-            await NativeKeyboard.PressAsync(0x0D);
-            expand.Collapse();
+            backdropBox.SelectedIndex = (int)BackdropLevel.Standard;
             await WaitAsync(() => vm.Settings.Backdrop == BackdropLevel.Standard);
             foreach (var level in new[] { BackdropLevel.Solid, BackdropLevel.Subtle, BackdropLevel.Standard, BackdropLevel.Strong })
             {

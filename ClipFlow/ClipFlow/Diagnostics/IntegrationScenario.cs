@@ -15,7 +15,7 @@ namespace ClipFlow.Diagnostics;
 // Opt-in real WinUI/clipboard test. Uses a separately selected data directory and non-sensitive fixtures.
 internal static class IntegrationScenario
 {
-    public static async Task RunAsync(MainViewModel vm, FrameworkElement root, Action<string> navigate, Action<int,int> resize,
+    public static async Task RunAsync(MainViewModel vm, MainWindow window, FrameworkElement root, Action<string> navigate, Action<int,int> resize,
         Func<RecordViewModel, ContentDialog> createDetailDialog, Func<Task> checkBackdrop, Action activateWindow,
         Func<Func<string, Task>, Task> checkFeatures)
     {
@@ -36,13 +36,7 @@ internal static class IntegrationScenario
         {
             activateWindow();
             await Task.Delay(100);
-            await RetryPolicy.RunAsync(() =>
-            {
-                if (!Clipboard.SetContentWithOptions(data, new ClipboardContentOptions { IsAllowedInHistory = allowed, IsRoamable = false }))
-                    throw new System.Runtime.InteropServices.COMException("剪贴板被占用。", unchecked((int)0x800401D0));
-                Clipboard.Flush();
-                return Task.FromResult(true);
-            }, ex => ex.HResult is unchecked((int)0x800401D0) or unchecked((int)0x80070005));
+            await ClipboardFixture.WriteAsync(data, allowed);
         }
         Task SetTextAsync(string text)
         {
@@ -55,16 +49,35 @@ internal static class IntegrationScenario
             await CheckAsync("native Mica, themes, transparent layering, fallback and background restore", checkBackdrop);
             var history = (FrameworkElement)root.FindName("HistoryContent");
             var status = (InfoBar)history.FindName("RecordingStatus");
-            var clearButton = (Button)history.FindName("ClearHistoryButton");
-            Assert(!vm.CanClearHistory && !clearButton.IsEnabled, "空历史仍可清空。");
-            Assert(status.Severity == InfoBarSeverity.Success && status.Message == "ClipFlow 正在记录", "记录状态提示错误。");
+            var moreButton = (Button)history.FindName("HistoryMoreButton");
+            var clearHistoryItem = (MenuFlyoutItem)((MenuFlyout)moreButton.Flyout).Items[0];
+            var compactStatus = (TextBlock)root.FindName("CompactRecordingLabel");
+            var compactStatusGroup = (FrameworkElement)root.FindName("CompactRecordingStatus");
+            var recordingAction = (Button)root.FindName("RecordingAction");
+            Assert(!vm.CanClearHistory && moreButton.IsEnabled && !clearHistoryItem.IsEnabled, "空历史时应能打开更多菜单，但不能清空。");
+            Assert(!status.IsOpen && compactStatusGroup.Visibility == Visibility.Visible && compactStatus.Text == "正在记录", "正常状态仍显示横幅。");
             Assert(((NavigationView)root.FindName("Navigation")).MenuItems.Count == 2, "独立图片页面未移除。");
             await CheckAsync("real text capture", async () =>
             {
                 await SetTextAsync("ClipFlow 集成验收\n这是通过真实 Windows 剪贴板写入的文本。\n搜索、收藏与复制均可使用。");
                 await WaitAsync(() => vm.Records.Count == 1);
+                Assert(clearHistoryItem.IsEnabled, "有历史记录时仍不能清空。");
             });
             var first = vm.Records[0];
+            await CheckAsync("history layouts share records, search and preferences", async () =>
+            {
+                var list = (ListView)history.FindName("HistoryList");
+                var grid = (GridView)history.FindName("HistoryGrid");
+                vm.Search = "集成验收";
+                await vm.ChangeLayoutAsync(HistoryLayout.List);
+                Assert(list.ItemsSource == vm.Records && grid.ItemsSource is null && vm.Records.Single() == first,
+                    "切换到列表时未保留搜索结果。");
+                await vm.ChangeLayoutAsync(HistoryLayout.Grid);
+                Assert(grid.ItemsSource == vm.Records && list.ItemsSource is null && vm.Search == "集成验收"
+                    && (await vm.Store.LoadSettingsAsync()).Layout == HistoryLayout.Grid, "网格未使用同一批记录或未保存视图。");
+                await vm.ChangeLayoutAsync(HistoryLayout.Cards);
+                vm.Search = "";
+            });
             var originalTime = first.Record.CopiedAt;
             await CheckAsync("repeat copy updates time without inserting", async () =>
             {
@@ -96,7 +109,7 @@ internal static class IntegrationScenario
                     detail.GoToPage(detail.PageCount - 1);
                     Assert(textBox.Text.EndsWith("长文末尾🚀"), "长文尾部丢失。");
                     await vm.CopyAsync(item);
-                    Assert(await Clipboard.GetContent().GetTextAsync() == longText, "复制的长文被截断。");
+                    Assert(await ClipboardFixture.ReadTextAsync() == longText, "复制的长文被截断。");
                 }
                 finally { dialog.Hide(); await operation; }
                 resize(760, 560); await WaitAsync(() => root.ActualWidth < 800);
@@ -121,7 +134,7 @@ internal static class IntegrationScenario
             {
                 await vm.FavoriteAsync(first);
                 navigate("favorites"); Assert(vm.Records.Count == 1 && vm.Records[0].Record.IsFavorite, "收藏筛选失败。");
-                Assert(clearButton.Visibility == Visibility.Collapsed, "收藏夹仍显示清空历史。");
+                Assert(moreButton.Visibility == Visibility.Collapsed, "收藏夹仍显示清空历史。");
                 vm.Search = "不会匹配的关键词"; Assert(vm.Records.Count == 0, "搜索空状态失败。");
                 vm.Search = "集成验收"; Assert(vm.Records.Count == 1, "搜索失败。");
                 await vm.CopyAsync(first); await Task.Delay(300);
@@ -130,15 +143,27 @@ internal static class IntegrationScenario
             });
             await CheckAsync("pause and privacy flags", async () =>
             {
+                root.UpdateLayout();
+                var pausePosition = recordingAction.TransformToVisual(root).TransformPoint(default);
+                var labelPosition = compactStatus.TransformToVisual(root).TransformPoint(default);
+                Assert(recordingAction.ActualWidth == 32 && recordingAction.ActualHeight == 32 &&
+                    Math.Abs(pausePosition.Y + 16 - labelPosition.Y - compactStatus.ActualHeight / 2) <= 1,
+                    "暂停按钮应为 32 DIP 方形并与状态文字垂直居中。");
                 await vm.UpdateSettingsAsync(vm.Settings with { RecordingEnabled = false });
-                Assert(status.Severity == InfoBarSeverity.Warning && ((FontIconSource)status.IconSource).Glyph == "\uE769", "暂停状态未切换为警告。");
+                Assert(status.IsOpen && status.Severity == InfoBarSeverity.Error && compactStatusGroup.Visibility == Visibility.Collapsed,
+                    "暂停后没有显示红色横幅。");
                 ((InfoBar)root.FindName("Feedback")).IsOpen = false;
                 await Task.Delay(100);
+                root.UpdateLayout();
+                var resumePosition = recordingAction.TransformToVisual(root).TransformPoint(default);
+                Assert(recordingAction.ActualWidth == 32 && recordingAction.ActualHeight == 32 &&
+                    Math.Abs(resumePosition.X - pausePosition.X) <= 1 && Math.Abs(resumePosition.Y - pausePosition.Y) <= 1,
+                    "切换到继续按钮后尺寸或位置发生变化。");
                 await RenderAsync(root, Path.Combine(rootPath, "recent-paused.png"));
                 await SetTextAsync("此内容在暂停期间复制，不能保存。"); await Task.Delay(300);
                 Assert((await vm.Store.LoadAsync()).Count == 1, "暂停未生效。");
                 await vm.UpdateSettingsAsync(vm.Settings with { RecordingEnabled = true });
-                Assert(status.Severity == InfoBarSeverity.Success && ((FontIconSource)status.IconSource).Glyph == "\uE768", "继续记录状态未恢复。");
+                Assert(!status.IsOpen && compactStatusGroup.Visibility == Visibility.Visible, "继续记录状态未恢复。");
                 var excluded = new DataPackage(); excluded.SetText("明确禁止历史保存的测试内容");
                 await SetDataAsync(excluded, false); await Task.Delay(400);
                 Assert((await vm.Store.LoadAsync()).Count == 1, "隐私标记未生效。");
@@ -168,79 +193,128 @@ internal static class IntegrationScenario
                 await SetDataAsync(data);
                 await WaitAsync(() => image.Record.CopiedAt > before);
                 Assert(vm.Records.Count == 2, "图片重复保存。");
+                var dialog = createDetailDialog(image);
+                var open = dialog.ShowAsync();
+                try
+                {
+                    var detail = (ImageDetailView)dialog.Content;
+                    await WaitAsync(() => detail.IsLoaded);
+                    await detail.LoadTask;
+                    var button = (Button)detail.FindName("OpenWindowButton");
+                    var peer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button);
+                    ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer.GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+                    await WaitAsync(() => window.ImageWindowForTest is not null);
+                    var standalone = window.ImageWindowForTest!;
+                    Assert(standalone.Title == Path.GetFileName(image.ImagePathLabel)
+                        && standalone.AppWindow.ClientSize is { Width: 320, Height: 180 },
+                        "独立图片窗口未使用文件名和图片像素尺寸。");
+                }
+                finally
+                {
+                    if (window.ImageWindowForTest is { } standalone) standalone.Close();
+                    if ((dialog.Content as ImageDetailView)?.IsLoaded == true) dialog.Hide();
+                    await open;
+                    activateWindow();
+                }
+                before = image.Record.CopiedAt;
+                data.SetText("https://example.test/source-image.png");
+                await SetDataAsync(data);
+                await WaitAsync(() => image.Record.CopiedAt > before);
+                Assert(vm.Records.Count == 2, "同时提供来源网址的图片应只归到图片。");
                 await vm.CopyAsync(image);
                 vm.TypeFilter = 2;
                 Assert(vm.Records.Count == 1 && vm.Records[0].Record.Kind == ContentKind.Image, "最近记录的图片筛选失败。");
                 vm.TypeFilter = 0;
                 Assert(vm.Records.Count == 2, "最近记录未同时包含文本和图片。");
             });
-            await CheckAsync("temporary image files become independent managed copies", async () =>
+            await CheckAsync("file references round trip as a batch and reject missing paths", async () =>
             {
-                var sourceDirectory = Path.Combine(Path.GetTempPath(), "ClipFlow-fixture-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(sourceDirectory);
-                var sourcePath = Path.Combine(sourceDirectory, "screenshot.png");
-                var brokenPath = Path.Combine(sourceDirectory, "broken.png");
-                var otherPath = Path.Combine(sourceDirectory, "note.txt");
+                var sourceDirectory = Path.Combine(rootPath, "file-fixtures");
+                var folderPath = Path.Combine(sourceDirectory, "资料");
+                Directory.CreateDirectory(folderPath);
+                var filePath = Path.Combine(sourceDirectory, "计划.txt");
+                var imagePath = Path.Combine(sourceDirectory, "capture.png");
+                await File.WriteAllTextAsync(filePath, "file fixture");
                 try
                 {
-                    using var stream = new InMemoryRandomAccessStream();
-                    var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
-                    var pixels = new byte[123 * 79 * 4];
-                    for (var i = 0; i < pixels.Length; i += 4)
-                    { pixels[i] = 37; pixels[i + 1] = (byte)(i % 251); pixels[i + 2] = 149; pixels[i + 3] = 255; }
-                    encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, 123, 79, 96, 96, pixels);
-                    await encoder.FlushAsync(); stream.Seek(0);
-                    using var reader = new DataReader(stream.GetInputStreamAt(0));
-                    await reader.LoadAsync((uint)stream.Size);
-                    var bytes = new byte[(int)stream.Size]; reader.ReadBytes(bytes);
-                    await File.WriteAllBytesAsync(sourcePath, bytes);
-                    await File.WriteAllBytesAsync(brokenPath, [1, 2, 3]);
-                    await File.WriteAllTextAsync(otherPath, "non-image fixture");
-                    var source = await StorageFile.GetFileFromPathAsync(sourcePath);
-                    var broken = await StorageFile.GetFileFromPathAsync(brokenPath);
-                    var other = await StorageFile.GetFileFromPathAsync(otherPath);
-                    var data = new DataPackage(); data.SetStorageItems(new IStorageItem[] { other, broken, source });
-                    await SetDataAsync(data);
-                    await WaitAsync(() => vm.Records.Any(r => r.Record.Width == 123 && r.Record.Height == 79));
-                    var image = vm.Records.Single(r => r.Record.Width == 123);
+                    var source = await StorageFile.GetFileFromPathAsync(filePath);
+                    var folder = await StorageFolder.GetFolderFromPathAsync(folderPath);
+                    var image = vm.Records.Single(r => r.Record.Kind == ContentKind.Image);
+                    File.Copy(vm.Store.ResolveFile(image.Record.ImagePath!), imagePath);
+                    var imageFile = await StorageFile.GetFileFromPathAsync(imagePath);
+                    var imageOnly = new DataPackage();
+                    imageOnly.SetStorageItems(new IStorageItem[] { imageFile });
                     var before = image.Record.CopiedAt;
-                    var count = vm.Records.Count;
-                    await SetDataAsync(data); await WaitAsync(() => image.Record.CopiedAt > before);
-                    Assert(vm.Records.Count == count, "临时图片文件重复保存。");
-                    Assert(image.Record.ImagePath!.StartsWith("images") && !Path.IsPathRooted(image.Record.ImagePath), "保存了来源文件路径。");
-                    var original = vm.Store.ResolveFile(image.Record.ImagePath);
-                    var thumbnail = vm.Store.ResolveFile(image.Record.ThumbnailPath!);
-                    File.Delete(sourcePath); File.Delete(brokenPath); File.Delete(otherPath);
-                    var restarted = new HistoryStore(rootPath); await restarted.InitializeAsync();
-                    var restored = (await restarted.LoadAsync()).Single(r => r.Id == image.Id);
-                    Assert(File.Exists(original) && File.Exists(thumbnail) && restored.Hash == image.Record.Hash, "来源删除后本地图片丢失。");
-                    var dialog = createDetailDialog(image); var operation = dialog.ShowAsync();
+                    await SetDataAsync(imageOnly);
+                    await WaitAsync(() => image.Record.CopiedAt > before);
+                    Assert(vm.Records.All(r => r.Record.Kind != ContentKind.Files), "单张图片被归到了文件。");
+                    before = image.Record.CopiedAt;
+                    var data = new DataPackage();
+                    data.SetStorageItems(new IStorageItem[] { source, imageFile, folder });
+                    await SetDataAsync(data);
+                    await WaitAsync(() => vm.Records.Any(r => r.Record.Kind == ContentKind.Files));
+                    await WaitAsync(() => image.Record.CopiedAt > before);
+                    var item = vm.Records.Single(r => r.Record.Kind == ContentKind.Files);
+                    Assert(item.Record.Formats?.Files is { Count: 2 } files && files[0] == new FileReference(filePath, false, 12)
+                        && item.FilePreviews.First().Description.Contains("12 字节")
+                        && files[1] == new FileReference(folderPath, true) && item.Record.ImagePath is null, "文件记录未只保留原路径。");
+                    var details = createDetailDialog(item);
+                    var display = details.ShowAsync();
                     try
                     {
-                        var detail = (ImageDetailView)dialog.Content;
-                        await WaitAsync(() => detail.IsLoaded); await detail.LoadTask;
-                        var bitmap = ((Microsoft.UI.Xaml.Controls.Image)detail.FindName("OriginalImage")).Source as BitmapImage;
-                        Assert(bitmap?.PixelWidth == 123 && bitmap.PixelHeight == 79, "来源删除后原图无法预览。");
+                        var view = (FileDetailView)details.Content;
+                        var rows = ((ListView)view.FindName("FileList")).Items.OfType<FileDetailRow>().ToArray();
+                        await WaitAsync(() => rows[0].Metadata.Contains("字节"));
+                        Assert(view.Width <= 408 && view.ActualHeight <= 290
+                            && rows[0].Metadata.StartsWith("TXT") && rows[1].Metadata == "文件夹",
+                            "文件详情没有使用紧凑布局或未显示文件格式、大小。");
                     }
-                    finally { dialog.Hide(); await operation; }
-                    // A hidden test launch/modal teardown may leave no foreground owner.
-                    // Exercise the copy API with the same active-window context as a user click.
-                    activateWindow(); await Task.Delay(100);
-                    await vm.CopyAsync(image);
-                    var copyView = Clipboard.GetContent();
-                    Assert(copyView.Contains(StandardDataFormats.Bitmap), "图片复制未提供 Bitmap 格式：" + string.Join(", ", copyView.AvailableFormats));
-                    using var copied = await (await copyView.GetBitmapAsync()).OpenReadAsync();
-                    var decoded = await BitmapDecoder.CreateAsync(copied);
-                    Assert(decoded.PixelWidth == 123 && decoded.PixelHeight == 79, "来源删除后不能再次复制图片。");
-                    await vm.DeleteAsync(image);
-                    Assert(!File.Exists(original) && !File.Exists(thumbnail), "删除记录后图片副本未清理。");
+                    finally { details.Hide(); await display; }
+                    vm.TypeFilter = 3;
+                    Assert(vm.Records.Single().Id == item.Id, "文件筛选失败。");
+                    vm.TypeFilter = 0;
+                    await vm.CopyAsync(item);
+                    var items = await ClipboardFixture.ReadAsync(async view => await view.GetStorageItemsAsync());
+                    Assert(items.Select(value => value.Path).SequenceEqual(new[] { filePath, folderPath }), "回贴未恢复整批文件和文件夹。");
+
+                    File.Move(filePath, filePath + ".moved");
+                    const string sentinel = "existing clipboard before missing file";
+                    var sentinelData = new DataPackage();
+                    sentinelData.SetText(sentinel);
+                    await SetDataAsync(sentinelData, false);
+                    var rejected = false;
+                    try { await vm.CopyAsync(item); }
+                    catch (InvalidDataException ex) { rejected = ex.Message.Contains("计划.txt"); }
+                    Assert(rejected && await ClipboardFixture.ReadTextAsync() == sentinel, "路径失效时未报告文件名，或覆盖了已有剪贴板。");
+                    await vm.DeleteAsync(item);
+                    Assert(File.Exists(filePath + ".moved") && Directory.Exists(folderPath), "删除历史记录影响了源文件。");
                 }
                 finally
                 {
-                    foreach (var fixturePath in new[] { sourcePath, brokenPath, otherPath })
-                        if (File.Exists(fixturePath)) File.Delete(fixturePath);
+                    if (File.Exists(imagePath)) File.Delete(imagePath);
+                    if (File.Exists(filePath)) File.Delete(filePath);
+                    if (File.Exists(filePath + ".moved")) File.Delete(filePath + ".moved");
+                    Directory.Delete(folderPath);
                     Directory.Delete(sourceDirectory);
                 }
+            });
+            await CheckAsync("plain and native web links share one record and copy as text", async () =>
+            {
+                const string url = "https://example.test/clipflow?case=1#section";
+                vm.TypeFilter = 4;
+                await SetTextAsync(url);
+                await WaitAsync(() => vm.Records.Count == 1);
+                var item = vm.Records.Single();
+                var before = item.Record.CopiedAt;
+                var native = new DataPackage();
+                native.SetWebLink(new Uri(url));
+                await SetDataAsync(native);
+                await WaitAsync(() => item.Record.CopiedAt > before);
+                Assert(vm.Records.Single().Id == item.Id && item.WebLink?.OriginalString == url, "网页链接未正确分类或去重。");
+                await vm.CopyAsync(item);
+                Assert(await ClipboardFixture.ReadTextAsync() == url, "回贴时未保留完整链接。");
+                await vm.DeleteAsync(item);
+                vm.TypeFilter = 0;
             });
             await CheckAsync("missing and corrupt thumbnail placeholders", async () =>
             {
@@ -287,15 +361,10 @@ internal static class IntegrationScenario
                     var original = (Microsoft.UI.Xaml.Controls.Image)detail.FindName("OriginalImage");
                     var bitmap = original.Source as BitmapImage;
                     Assert(bitmap?.PixelWidth == 1920 && bitmap.PixelHeight == 1080, "详情未加载原始像素。");
-                    var scroll = (ScrollViewer)detail.FindName("PreviewScroll");
                     await RenderAsync(dialog, Path.Combine(rootPath, "image-detail-fit.png"));
-                    scroll.ChangeView(0, 0, 1, true);
-                    await WaitAsync(() => Math.Abs(scroll.ZoomFactor - 1) < .01);
-                    Assert(scroll.ScrollableWidth > 0 && scroll.ScrollableHeight > 0, "原始像素预览不能滚动。");
-                    await RenderAsync(dialog, Path.Combine(rootPath, "image-detail-100.png"));
-                    activateWindow(); await Task.Delay(100);
-                    await ImageInputScenario.RunAsync(detail, root);
-                    report.Add("PASS: native mouse wheel zoom in/out, pointer anchor, min/max bounds, empty margins and drag after zoom");
+                    detail.SetViewForTest(2, 150, 150);
+                    await WaitAsync(() => detail.Origin.X < 0 && detail.Origin.Y < 0);
+                    await RenderAsync(dialog, Path.Combine(rootPath, "image-detail-zoomed.png"));
                 }
                 finally { dialog.Hide(); await operation; }
                 var corruptPath = vm.Store.ResolveFile("images/corrupt-original.png");
@@ -338,22 +407,22 @@ internal static class IntegrationScenario
                         {
                             var detail = (ImageDetailView)dialog.Content;
                             await WaitAsync(() => detail.IsLoaded); await detail.LoadTask; await Task.Delay(100);
-                            var scroll = (ScrollViewer)detail.FindName("PreviewScroll");
+                            var surface = (Canvas)detail.FindName("PreviewSurface");
                             var original = (Microsoft.UI.Xaml.Controls.Image)detail.FindName("OriginalImage");
-                            var shownWidth = original.ActualWidth * scroll.ZoomFactor;
-                            var shownHeight = original.ActualHeight * scroll.ZoomFactor;
-                            Assert(shownWidth <= scroll.ViewportWidth + 3 && shownHeight <= scroll.ViewportHeight + 3, "适应窗口裁切了图片。");
-                            Assert(scroll.HorizontalContentAlignment == HorizontalAlignment.Center && scroll.VerticalContentAlignment == VerticalAlignment.Center, "原图未居中。");
-                            if (width == 1632) Assert(scroll.ViewportWidth - shownWidth < 12, "预览仍有大块横向空白。");
+                            Assert(original.ActualWidth <= surface.ActualWidth && original.ActualHeight <= surface.ActualHeight, "适应窗口裁切了图片。");
+                            Assert(Math.Abs(2 * detail.Origin.X + original.ActualWidth - surface.ActualWidth) < 2
+                                && Math.Abs(2 * detail.Origin.Y + original.ActualHeight - surface.ActualHeight) < 2, "原图未居中。");
+                            Assert(((TextBlock)detail.FindName("PixelLabel")).Text == $"{width} × {height} 像素"
+                                && Grid.GetRow((FrameworkElement)detail.FindName("PreviewToolbar")) == 2, "预览未显示尺寸或底部工具栏。");
                             var minus = (Button)detail.FindName("ZoomOutButton"); var plus = (Button)detail.FindName("ZoomInButton");
                             Assert((string)minus.Content == "−" && (string)plus.Content == "+" && minus.Width == plus.Width, "缩放符号或尺寸不统一。");
-                            var before = scroll.ZoomFactor;
+                            var before = detail.ZoomScale;
                             var peer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(plus);
                             ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer.GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
-                            await WaitAsync(() => scroll.ZoomFactor > before);
+                            await WaitAsync(() => detail.ZoomScale > before);
                             peer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(minus);
                             ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer.GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
-                            await WaitAsync(() => Math.Abs(scroll.ZoomFactor - before) < .01);
+                            await WaitAsync(() => Math.Abs(detail.ZoomScale - before) < .01);
                             if (width == 1632 || width == 240)
                                 await RenderAsync(dialog, Path.Combine(rootPath, $"image-aspect-{width}{(narrow ? "-narrow" : "")}.png"));
                         }
@@ -421,7 +490,7 @@ internal static class IntegrationScenario
                 vm.ConfirmClear = _ => Task.FromResult(true); vm.ClearDataCommand.Execute(null);
                 await WaitAsync(() => vm.Records.Count == 0);
                 Assert(await vm.Store.LoadSettingsAsync() == new AppSettings(), "清空全部未重置设置。");
-                Assert(!clearButton.IsEnabled, "清空后按钮仍然可用。");
+                Assert(moreButton.IsEnabled && !clearHistoryItem.IsEnabled, "清空后应能打开更多菜单，但不能再次清空。");
                 ((InfoBar)root.FindName("Feedback")).IsOpen = false;
                 await Task.Delay(100);
                 await RenderAsync(root, Path.Combine(rootPath, "recent-empty.png"));
@@ -490,7 +559,21 @@ internal static class IntegrationScenario
         info.ArgumentList.Add("--hold-clipboard"); info.ArgumentList.Add(text); info.ArgumentList.Add(milliseconds.ToString());
         using var process = System.Diagnostics.Process.Start(info) ?? throw new IOException("无法启动剪贴板测试程序。");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await process.WaitForExitAsync(timeout.Token);
-        if (process.ExitCode != 0) throw new IOException("独立剪贴板占用测试程序失败：" + await process.StandardError.ReadToEndAsync());
+        var errors = process.StandardError.ReadToEndAsync();
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+            if (process.ExitCode != 0) throw new IOException("独立剪贴板占用测试程序失败：" + await errors);
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                try { process.Kill(); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await process.WaitForExitAsync(cleanup.Token);
+            }
+        }
     }
 }
