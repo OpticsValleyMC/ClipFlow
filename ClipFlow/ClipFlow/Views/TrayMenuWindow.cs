@@ -7,7 +7,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Markup;
 using Windows.Graphics;
 
 namespace ClipFlow.Views;
@@ -16,13 +15,31 @@ namespace ClipFlow.Views;
 // actual popup, its material, layout, check marks, focus and light dismissal.
 internal sealed class TrayMenuWindow : Window
 {
+    // Match WinUI's mouse/keyboard padding even if Shell activation supplies no input device.
+    private static readonly Thickness CompactPadding = new(11, 4, 11, 5);
     private readonly Grid _root = new();
-    private readonly MenuFlyout _menu = new() { ShouldConstrainToRootBounds = false };
+    private MenuFlyout _menu = null!;
     private readonly Dictionary<uint, MenuFlyoutItemBase> _commands = [];
     private readonly Action<uint> _invoke;
-    private bool _disposed, _open, _popupOpen, _standardMenu, _shutdown;
+    private AlignedToggleMenuFlyoutItem _startupItem = null!;
+    private (bool Ready, bool Recording)? _lastRecording;
+    private string? _startupDescription;
+    private CancellationTokenSource? _show;
+    private TaskCompletionSource? _popupClosed;
+    private TaskCompletionSource? _popupOpened;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _hideTimer;
+    private bool _disposed, _open, _popupOpen, _closing, _standardMenu, _shutdown, _commandInvoked;
     internal IntPtr NativeHandle { get; }
     internal bool IsMenuOpen => !_disposed && _open && _popupOpen;
+    internal bool HasForeground
+    {
+        get
+        {
+            if (_disposed || !_open) return false;
+            GetWindowThreadProcessId(GetForegroundWindow(), out var process);
+            return process == Environment.ProcessId;
+        }
+    }
     internal event Action? Dismissed;
 
     internal TrayMenuWindow(Action<uint> invoke)
@@ -31,7 +48,7 @@ internal sealed class TrayMenuWindow : Window
         NativeHandle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         Content = _root;
         AppWindow.SetPresenter(OverlappedPresenter.CreateForContextMenu());
-        AppWindow.IsShownInSwitchers = false;
+        try { AppWindow.IsShownInSwitchers = false; } catch (NotImplementedException) { }
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.SetBorderAndTitleBar(false, false);
@@ -41,71 +58,242 @@ internal sealed class TrayMenuWindow : Window
             presenter.IsResizable = false; presenter.IsMaximizable = false; presenter.IsMinimizable = false;
             presenter.PreferredMinimumWidth = 1; presenter.PreferredMinimumHeight = 1;
         }
-        _menu.Opened += (_, _) =>
+        // A 1x1 WinUI window still gets a rounded DWM outline and shadow.
+        // Make only the activation owner transparent before its first Show.
+        // MenuFlyout renders in a separate popup HWND.
+        const int extendedStyle = -20, layered = 0x80000;
+        const uint alpha = 2;
+        SetWindowLong(NativeHandle, extendedStyle, GetWindowLong(NativeHandle, extendedStyle) | layered);
+        if (!SetLayeredWindowAttributes(NativeHandle, 0, 0, alpha))
         {
-            Trace("Opened");
-            _standardMenu = _menu.Items.All(item => item is MenuFlyoutItem or ToggleMenuFlyoutItem or MenuFlyoutSeparator);
-            _popupOpen = true;
+            var error = Marshal.GetLastWin32Error();
+            Close();
+            throw new System.ComponentModel.Win32Exception(error);
+        }
+        UiLanguage.BindLanguage(_root);
+        _hideTimer = DispatcherQueue.CreateTimer();
+        _hideTimer.Interval = TimeSpan.FromMilliseconds(150);
+        _hideTimer.IsRepeating = false;
+        _hideTimer.Tick += (_, _) =>
+        {
+            if (!_open && !_disposed && !_shutdown)
+            {
+                // Keep the close barrier. If Closed never arrives, ShowAsync will
+                // retire this flyout rather than let late callbacks affect its successor.
+                _popupOpen = false;
+                AppWindow.Hide();
+            }
         };
-        _menu.Closing += (_, _) => Trace("Closing");
-        _menu.Closed += (_, _) => { Trace("Closed"); _popupOpen = false; HideOwner(); };
-        Activated += (_, args) => Trace("Activated: " + args.WindowActivationState);
+        BuildMenu();
+        Activated += (_, args) =>
+        {
+            Trace("Activated: " + args.WindowActivationState);
+            if (_open && _popupOpen && args.WindowActivationState == WindowActivationState.Deactivated)
+            {
+                GetWindowThreadProcessId(GetForegroundWindow(), out var process);
+                if (process != Environment.ProcessId) Dismiss();
+            }
+        };
         AppWindow.Closing += (_, args) => { if (!_shutdown) { args.Cancel = true; Dismiss(); } };
-        Closed += (_, _) => { _disposed = true; _open = false; Dismissed?.Invoke(); };
+        Closed += (_, _) =>
+        {
+            _disposed = true;
+            _hideTimer?.Stop();
+            _show?.Cancel();
+            if (_open) { _open = false; Dismissed?.Invoke(); }
+            _root.ClearValue(FrameworkElement.LanguageProperty);
+            ClearMenuBindings();
+        };
     }
 
-    internal async Task ShowAsync(int x, int y, ThemeMode theme, (bool Ready, bool Recording) recording, StartupSnapshot startup)
+    private void ClearMenuBindings()
     {
-        _root.RequestedTheme = theme switch { ThemeMode.Light => ElementTheme.Light, ThemeMode.Dark => ElementTheme.Dark, _ => ElementTheme.Default };
-        _menu.Items.Clear(); _commands.Clear();
+        foreach (var item in _commands.Values)
+            item.ClearValue(item is ToggleMenuFlyoutItem ? ToggleMenuFlyoutItem.TextProperty : MenuFlyoutItem.TextProperty);
+        _startupItem?.ClearValue(ToolTipService.ToolTipProperty);
+    }
+
+    private void BuildMenu()
+    {
+        _commandInvoked = _closing = false;
+        var previous = _menu;
+        var menu = new MenuFlyout { ShouldConstrainToRootBounds = false, AreOpenCloseAnimationsEnabled = false };
+        _menu = menu; // Ignore even synchronous callbacks from the retiring menu.
+        if (previous is not null)
+        {
+            try { previous.Hide(); } catch { }
+            ClearMenuBindings();
+            _commands.Clear();
+            _lastRecording = null;
+            _startupDescription = null;
+        }
+        _popupOpen = false;
+        _popupClosed = null;
+        _popupOpened = null;
+
+        _startupItem = new AlignedToggleMenuFlyoutItem
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = CompactPadding
+        };
+        CreateItems();
+        menu.Opened += (sender, _) =>
+        {
+            if (!ReferenceEquals(sender, _menu)) return;
+            Trace($"Opened active={_open} pending={_popupOpened is not null} disposed={_disposed}");
+            _standardMenu = _menu.Items.All(item => item is MenuFlyoutItem or ToggleMenuFlyoutItem or MenuFlyoutSeparator);
+            if (!_open || _disposed || _popupOpened is null) { _menu.Hide(); return; }
+            _popupOpen = true;
+            _popupOpened?.TrySetResult();
+        };
+        menu.Closing += (sender, _) =>
+        {
+            if (!ReferenceEquals(sender, _menu)) return;
+            Trace("Closing");
+            _closing = true;
+            _popupOpen = false;
+        };
+        menu.Closed += (sender, _) =>
+        {
+            if (!ReferenceEquals(sender, _menu)) return;
+            Trace("Closed");
+            _closing = false;
+            _popupOpen = false;
+            _popupClosed?.TrySetResult();
+            _popupClosed = null;
+            if (_popupOpened is not null) HideOwner();
+            else if (!_open && !_disposed && !_shutdown)
+            {
+                _hideTimer?.Stop();
+                AppWindow.Hide();
+            }
+        };
+    }
+
+    private void CreateItems()
+    {
         _menu.Items.Add(Align(new MenuFlyoutItem { Text = AppInfo.VersionLabel, IsEnabled = false }));
         _menu.Items.Add(new MenuFlyoutSeparator());
-        Add(TrayService.OpenCommand, "OpenClipFlow", (PathIcon)XamlReader.Load("""
-            <PathIcon xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16"
-                Data="M7.5,2.5 H3.5 A2.5,2.5 0 0 0 1,5 V12.5 A2.5,2.5 0 0 0 3.5,15 H11 A2.5,2.5 0 0 0 13.5,12.5 V8.5 H12 V12.5 A1,1 0 0 1 11,13.5 H3.5 A1,1 0 0 1 2.5,12.5 V5 A1,1 0 0 1 3.5,4 H7.5 Z
-                      M9,1 H15 V7 H13.5 V3.56 L7.53,9.53 L6.47,8.47 L12.44,2.5 H9 Z"/>
-            """));
-        Add(TrayService.ToggleRecordingCommand, !recording.Ready ? "RecordingUnavailable" : recording.Recording ? "PauseRecording" : "ResumeRecording",
-            RecordingIcon.Create(recording.Recording), recording.Ready);
+        var openIcon = (DataTemplate)Application.Current.Resources["OpenClipFlowTrayIconTemplate"];
+        Add(TrayService.OpenCommand, "OpenClipFlow", (PathIcon)openIcon.LoadContent());
+        Add(TrayService.ToggleRecordingCommand, "RecordingUnavailable", RecordingIcon.Create(false), false);
         _menu.Items.Add(new MenuFlyoutSeparator());
-        var startupItem = new AlignedToggleMenuFlyoutItem { IsChecked = startup.Enabled, IsEnabled = startup.CanChange, HorizontalContentAlignment = HorizontalAlignment.Left };
-        UiLanguage.Bind(startupItem, ToggleMenuFlyoutItem.TextProperty, "LaunchAtSignIn");
-        UiLanguage.Bind(startupItem, ToolTipService.ToolTipProperty, startup.DescriptionKey);
-        startupItem.Click += (_, _) => Select(TrayService.ToggleStartupCommand);
-        _menu.Items.Add(startupItem); _commands[TrayService.ToggleStartupCommand] = startupItem;
+        UiLanguage.Bind(_startupItem, ToggleMenuFlyoutItem.TextProperty, "LaunchAtSignIn");
+        _startupItem.Click += (_, _) => Select(TrayService.ToggleStartupCommand);
+        _menu.Items.Add(_startupItem); _commands[TrayService.ToggleStartupCommand] = _startupItem;
         _menu.Items.Add(new MenuFlyoutSeparator());
         Add(TrayService.SettingsCommand, "Settings", "\uE713");
         _menu.Items.Add(new MenuFlyoutSeparator());
         Add(TrayService.ExitCommand, "Exit", "\uE7E8");
+    }
 
-        var work = DisplayArea.GetFromPoint(new PointInt32(x, y), DisplayAreaFallback.Nearest).WorkArea;
-        AppWindow.MoveAndResize(new RectInt32(Math.Clamp(x, work.X, work.X + work.Width - 1),
-            Math.Clamp(y, work.Y, work.Y + work.Height - 1), 1, 1));
-        // Wait for a loaded XamlRoot before opening the framework's separate popup.
+    internal void UpdateItems((bool Ready, bool Recording) recording, StartupSnapshot startup)
+    {
+        if (_lastRecording != recording)
+        {
+            var item = (MenuFlyoutItem)_commands[TrayService.ToggleRecordingCommand];
+            item.IsEnabled = recording.Ready;
+            item.Icon = RecordingIcon.Create(recording.Recording);
+            UiLanguage.Bind(item, MenuFlyoutItem.TextProperty,
+                !recording.Ready ? "RecordingUnavailable" : recording.Recording ? "PauseRecording" : "ResumeRecording");
+            _lastRecording = recording;
+        }
+        _startupItem.IsChecked = startup.Enabled;
+        _startupItem.IsEnabled = startup.CanChange;
+        if (_startupDescription != startup.DescriptionKey)
+        {
+            UiLanguage.Bind(_startupItem, ToolTipService.ToolTipProperty, startup.DescriptionKey);
+            _startupDescription = startup.DescriptionKey;
+        }
+    }
+
+    internal async Task ShowAsync(int x, int y, ThemeMode theme, (bool Ready, bool Recording) recording, StartupSnapshot startup)
+    {
+        if (_disposed || _shutdown || _open) return;
+        _hideTimer?.Stop();
+        _open = true;
+        using var show = new CancellationTokenSource();
+        _show = show;
+        var timeout = TimeSpan.FromSeconds(2);
         var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnLoaded(object sender, RoutedEventArgs args) => loaded.TrySetResult();
         _root.Loaded += OnLoaded;
         try
         {
-            _open = true;
+            var work = DisplayArea.GetFromPoint(new PointInt32(x, y), DisplayAreaFallback.Nearest).WorkArea;
+            AppWindow.MoveAndResize(new RectInt32(Math.Clamp(x, work.X, work.X + work.Width - 1),
+                Math.Clamp(y, work.Y, work.Y + work.Height - 1), 1, 1));
             AppWindow.Show();
             Activate(); SetForegroundWindow(NativeHandle);
-            if (!_root.IsLoaded) await loaded.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            if (_popupClosed is { } closing)
+            {
+                try { await closing.Task.WaitAsync(TimeSpan.FromMilliseconds(45), show.Token); }
+                catch (TimeoutException)
+                {
+                    // Swap in a fresh MenuFlyout on the existing warm Window instead of stalling or rebuilding the Window.
+                    BuildMenu();
+                }
+            }
+            show.Token.ThrowIfCancellationRequested();
+            // A selected row can retain pointer state when the popup closes during Click.
+            // Reuse the host, but start the next command with fresh rows.
+            if (_commandInvoked) BuildMenu();
+            _root.RequestedTheme = theme switch { ThemeMode.Light => ElementTheme.Light, ThemeMode.Dark => ElementTheme.Dark, _ => ElementTheme.Default };
+            UpdateItems(recording, startup);
+            if (_root.XamlRoot is null) await loaded.Task.WaitAsync(timeout, show.Token);
+            show.Token.ThrowIfCancellationRequested();
             var activated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => activated.TrySetResult()))
-                throw new InvalidOperationException("无法调度托盘菜单");
-            await activated.Task;
-            if (_disposed || !_open) return;
-            UiLanguage.BindLanguage(_root);
-            Trace("ShowAt");
-            _menu.ShowAt(_root, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedLeft });
+            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () => activated.TrySetResult()))
+                throw new InvalidOperationException(L("TrayMenuDispatchFailed"));
+            await activated.Task.WaitAsync(timeout, show.Token);
+            show.Token.ThrowIfCancellationRequested();
+            SetForegroundWindow(NativeHandle);
+            await OpenFlyoutAsync(recording, startup, show.Token);
         }
-        finally { _root.Loaded -= OnLoaded; }
+        catch (OperationCanceledException) when (show.IsCancellationRequested) { }
+        catch
+        {
+            if (ReferenceEquals(_show, show)) Dismiss();
+            throw;
+        }
+        finally
+        {
+            _root.Loaded -= OnLoaded;
+            if (ReferenceEquals(_show, show)) _show = null;
+        }
+    }
+
+    private async Task OpenFlyoutAsync((bool Ready, bool Recording) recording, StartupSnapshot startup, CancellationToken token)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            Trace("ShowAt");
+            var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _popupOpened = opened;
+            // Hide can arrive between ShowAt and Opened. An outstanding Closed must
+            // never be mistaken for the next popup's dismissal.
+            _popupClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _menu.ShowAt(_root, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedLeft });
+            try
+            {
+                await opened.Task.WaitAsync(TimeSpan.FromMilliseconds(attempt == 0 ? 220 : 450), token);
+                return;
+            }
+            catch (TimeoutException) when (attempt == 0 && !token.IsCancellationRequested)
+            {
+                // A rapid re-open can leave a MenuFlyout wedged; swap to a clean MenuFlyout on the same warm host.
+                BuildMenu();
+                UpdateItems(recording, startup);
+                SetForegroundWindow(NativeHandle);
+            }
+        }
     }
 
     private static MenuFlyoutItem Align(MenuFlyoutItem item)
     {
         item.HorizontalContentAlignment = HorizontalAlignment.Left;
+        item.Padding = CompactPadding;
         // The toggle draws its checkmark in the icon slot, so the ordinary rows only need one gutter.
         item.Resources["MenuFlyoutItemPlaceholderThemeThickness"] = new Thickness(0);
         item.Resources["MenuFlyoutItemDoublePlaceholderThemeThickness"] = new Thickness(28, 0, 0, 0);
@@ -121,14 +309,46 @@ internal sealed class TrayMenuWindow : Window
         item.Click += (_, _) => Select(command);
         _menu.Items.Add(item); _commands[command] = item;
     }
-    private void Select(uint command) { Dismiss(); if (!_disposed) _invoke(command); }
+    // MenuFlyout closes itself on selection. A second Hide here can race the next ShowAt.
+    private void Select(uint command)
+    {
+        if (_disposed || _commandInvoked) return;
+        _commandInvoked = true;
+        Trace($"Command invoked {command:X}");
+        _invoke(command);
+    }
     private void HideOwner()
     {
         if (!_open || _disposed) return;
-        _open = false; AppWindow.Hide(); Dismissed?.Invoke();
+        _open = false;
+        _popupOpen = false;
+        _popupOpened = null;
+        _show?.Cancel();
+        // Keep the host pumping briefly until WinUI delivers Closed, with a safety fallback timer.
+        try
+        {
+            if (_popupClosed is null)
+            {
+                _hideTimer?.Stop();
+                AppWindow.Hide();
+            }
+            else _hideTimer?.Start();
+        }
+        finally { Dismissed?.Invoke(); }
     }
-    internal void Dismiss() { _menu.Hide(); HideOwner(); }
-    internal void Shutdown() { _shutdown = true; Dismiss(); Close(); }
+    internal void Dismiss()
+    {
+        if (!_open || _disposed) return;
+        try { if (!_closing && _popupClosed is not null) _menu.Hide(); }
+        finally { HideOwner(); }
+    }
+    internal void Shutdown()
+    {
+        if (_shutdown || _disposed) return;
+        _shutdown = true;
+        try { Dismiss(); }
+        finally { Close(); }
+    }
 
     [System.Diagnostics.Conditional("DEBUG")]
     private void Trace(string message)
@@ -138,7 +358,23 @@ internal sealed class TrayMenuWindow : Window
     }
 
 #if DEBUG
+    internal IReadOnlyDictionary<uint, MenuFlyoutItemBase> CommandsForTest => _commands;
     internal string OpenLabelForTest => ((MenuFlyoutItem)_commands[TrayService.OpenCommand]).Text;
+
+    internal (double Width, double Height, bool HostTransparent) CheckLayoutForTest()
+    {
+        var invisible = GetLayeredWindowAttributes(NativeHandle, out _, out var opacity, out var flags)
+            && (flags & 2) != 0 && opacity == 0;
+        GetWindowRect(NativeHandle, out var rect);
+        var hit = GetAncestor(WindowFromPoint(new Point { X = rect.Left, Y = rect.Top }), 2);
+        var rows = _menu.Items.Where(item => item is not MenuFlyoutSeparator).ToArray();
+        var row = rows[0];
+        if (rows.Any(item => item.ActualHeight <= 0 || Math.Abs(item.ActualHeight - row.ActualHeight) > 1 ||
+            item.Padding != CompactPadding))
+            throw new InvalidOperationException("Tray menu rows have inconsistent density.");
+        return (row.ActualWidth, row.ActualHeight, invisible && hit != NativeHandle);
+    }
+    [DllImport("user32")] private static extern bool GetLayeredWindowAttributes(IntPtr window, out uint color, out byte alpha, out uint flags);
 
     internal bool StartupCheckAlignedForTest
     {
@@ -199,6 +435,10 @@ internal sealed class TrayMenuWindow : Window
     [DllImport("user32")] private static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
 #endif
+    [DllImport("user32", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32", EntryPoint = "SetWindowLongW")] private static extern int SetWindowLong(IntPtr window, int index, int value);
+    [DllImport("user32", SetLastError = true)] private static extern bool SetLayeredWindowAttributes(IntPtr window, uint color, byte alpha, uint flags);
     [DllImport("user32")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
 }

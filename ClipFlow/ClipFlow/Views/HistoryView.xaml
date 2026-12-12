@@ -20,7 +20,7 @@
         <DataTemplate x:Key="RecordActions">
             <StackPanel Orientation="Horizontal" Spacing="2">
                 <Button Style="{StaticResource ItemActionStyle}" Command="{Binding PinCommand}" Visibility="{Binding PinActionVisibility}" AutomationProperties.Name="{Binding PinLabel}" ToolTipService.ToolTip="{Binding PinLabel}"><FontIcon Glyph="{Binding PinGlyph}" FontSize="14"/></Button>
-                <Button Style="{StaticResource ItemActionStyle}" Command="{Binding CopyCommand}" views:CopyFeedback.IsCopied="{Binding IsCopied}" AutomationProperties.Name="{Binding CopyLabel}" ToolTipService.ToolTip="{Binding CopyLabel}"><FontIcon Glyph="{Binding CopyGlyph}" FontSize="14"/></Button>
+                <Button Style="{StaticResource ItemActionStyle}" Command="{Binding CopyCommand}" IsEnabled="{Binding CanCopy}" views:CopyFeedback.SuccessBackground="{ThemeResource SystemFillColorSuccessBackgroundBrush}" views:CopyFeedback.SuccessForeground="{ThemeResource SystemFillColorSuccessBrush}" views:CopyFeedback.IsCopied="{Binding IsCopied}" AutomationProperties.Name="{Binding CopyLabel}" ToolTipService.ToolTip="{Binding CopyLabel}"><FontIcon Glyph="{Binding CopyGlyph}" FontSize="14"/></Button>
                 <Button Style="{StaticResource ItemActionStyle}" Command="{Binding FavoriteCommand}" AutomationProperties.Name="{Binding FavoriteLabel}" ToolTipService.ToolTip="{Binding FavoriteLabel}"><FontIcon Glyph="{Binding FavoriteGlyph}" FontSize="14"/></Button>
                 <Button Style="{StaticResource ItemActionStyle}" Command="{Binding DeleteCommand}" AutomationProperties.Name="{Binding Value, Source={StaticResource L_DeleteItem}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_DeleteItem}}"><FontIcon Glyph="&#xE74D;" FontSize="14"/></Button>
             </StackPanel>
@@ -34,9 +34,9 @@
                     Background="Transparent" BorderThickness="0" AutomationProperties.Name="{Binding CompactPreview}" ToolTipService.ToolTip="{Binding Timestamp}">
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                        <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="{Binding TypeGlyph}" FontSize="15" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <FontIcon Glyph="{Binding TypeGlyph}" FontSize="15" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                            <TextBlock Text="{Binding CompactPreview}" views:SearchHighlight.Query="{Binding SearchQuery}" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                            <TextBlock Text="{Binding CompactPreview}" views:SearchHighlight.MatchBackground="{ThemeResource AccentButtonBackground}" views:SearchHighlight.MatchForeground="{ThemeResource AccentButtonForeground}" views:SearchHighlight.Query="{Binding SearchQuery}" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                             <TextBlock Text="{Binding ImagePathLabel}" Visibility="{Binding ImageVisibility}" TextTrimming="CharacterEllipsis"
                                 FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="{Binding ImagePathLabel}"/>
                         </StackPanel>
@@ -54,15 +54,15 @@
                     <Grid RowSpacing="6">
                         <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <Grid Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="6">
-                            <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="{Binding TypeGlyph}" Visibility="{Binding TextVisibility}" FontSize="32" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <FontIcon Glyph="{Binding TypeGlyph}" Visibility="{Binding TextVisibility}" FontSize="32" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <Grid Visibility="{Binding ImageVisibility}">
-                                <Image Source="{Binding Thumbnail}" Stretch="Uniform" Visibility="{Binding ImagePreviewVisibility}"/>
+                                <Image views:ThumbnailViewport.Enabled="True" Source="{Binding Thumbnail}" Stretch="Uniform" Visibility="{Binding ImagePreviewVisibility}"/>
                                 <FontIcon Glyph="&#xE8B9;" Visibility="{Binding ImageFailureVisibility}" FontSize="28"
                                     AutomationProperties.Name="{Binding Value, Source={StaticResource L_ImageUnavailable}}"/>
                             </Grid>
                         </Grid>
                         <StackPanel Grid.Row="1" Margin="4,0" Spacing="1">
-                            <TextBlock Text="{Binding CompactPreview}" views:SearchHighlight.Query="{Binding SearchQuery}"
+                            <TextBlock Text="{Binding CompactPreview}" views:SearchHighlight.MatchBackground="{ThemeResource AccentButtonBackground}" views:SearchHighlight.MatchForeground="{ThemeResource AccentButtonForeground}" views:SearchHighlight.Query="{Binding SearchQuery}"
                                 FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                             <TextBlock Text="{Binding ImagePathLabel}" Visibility="{Binding ImageVisibility}" TextTrimming="CharacterEllipsis"
                                 FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="{Binding ImagePathLabel}"/>
@@ -120,7 +120,7 @@
                 <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SortByContent}"/>
             </ComboBox>
         </Grid>
-        <ListView x:Name="HistoryList" Grid.Row="3" SelectionMode="None" IsItemClickEnabled="False"
+        <ListView x:Name="HistoryList" Grid.Row="3" Margin="0,0,-20,0" Padding="0,0,20,0" SelectionMode="None" IsItemClickEnabled="False"
             HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
             ScrollViewer.HorizontalScrollMode="Disabled" AutomationProperties.Name="{Binding Value, Source={StaticResource L_HistoryList}}">
             <ListView.ItemContainerStyle>
@@ -128,7 +128,7 @@
             </ListView.ItemContainerStyle>
             <ListView.ItemsPanel><ItemsPanelTemplate><ItemsStackPanel/></ItemsPanelTemplate></ListView.ItemsPanel>
         </ListView>
-        <GridView x:Name="HistoryGrid" Grid.Row="3" SelectionMode="None" IsItemClickEnabled="False" Visibility="Collapsed"
+        <GridView x:Name="HistoryGrid" Grid.Row="3" Margin="0,0,-20,0" Padding="0,0,20,0" SelectionMode="None" IsItemClickEnabled="False" Visibility="Collapsed"
             ItemTemplate="{StaticResource TileTemplate}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled"
             ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollMode="Enabled"
             SizeChanged="HistoryGrid_SizeChanged" Loaded="HistoryGrid_Loaded" AutomationProperties.Name="{Binding Value, Source={StaticResource L_HistoryList}}">

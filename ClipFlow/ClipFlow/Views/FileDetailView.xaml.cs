@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Windows.Storage;
 using FileAttributes = System.IO.FileAttributes;
 using static ClipFlow.Core.LocalizedStrings;
+using static ClipFlow.Services.AsyncRead;
 
 namespace ClipFlow.Views;
 
@@ -12,8 +13,7 @@ public sealed partial class FileDetailView : UserControl
 {
     private readonly FileDetailRow[] _rows;
     private CancellationTokenSource? _lookup;
-    private CancellationTokenSource? _folderLookup;
-    private Task<ulong>? _folderMeasurement;
+    private static readonly SemaphoreSlim FolderWorkers = new(4, 4);
 
     internal FileDetailView(IReadOnlyList<FileReference> references)
     {
@@ -21,35 +21,32 @@ public sealed partial class FileDetailView : UserControl
         _rows = references.Select(file => new FileDetailRow(file)).ToArray();
         ItemCount.Text = L("FilesCount", _rows.Length);
         FileList.ItemsSource = _rows;
-        Loaded += async (_, _) => await ReadSizesAsync();
-        Unloaded += (_, _) => { _lookup?.Cancel(); _folderLookup?.Cancel(); };
+        Loaded += async (_, _) =>
+        {
+            if (_lookup is not null) return;
+            _lookup = new CancellationTokenSource();
+            await ReadSizesAsync(_lookup.Token);
+        };
+        Unloaded += (_, _) =>
+        {
+            _lookup?.Cancel();
+            _lookup?.Dispose();
+            _lookup = null;
+        };
     }
 
     private async void MeasureFolder_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: FileDetailRow row } button ||
-            _folderLookup is not null || _folderMeasurement is { IsCompleted: false }) return;
+        if (sender is Button { DataContext: FileDetailRow row } && _lookup is not null)
+            await row.MeasureAsync(MeasureFolderAsync, _lookup.Token, TimeSpan.FromSeconds(3));
+    }
 
-        using var lookup = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        _folderLookup = lookup;
-        var token = lookup.Token;
-        button.IsEnabled = false;
-        row.SetFolderSizeStatus(L("MeasuringFolder"));
-        try
-        {
-            _folderMeasurement = Task.Run(() => MeasureFolder(row.Path, token), token);
-            var size = await _folderMeasurement.WaitAsync(token);
-            if (IsLoaded) row.SetFolderSizeStatus(ClipboardFormats.FormatFileSize(size));
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            if (IsLoaded) row.SetFolderSizeStatus(L("FileSizeUnknown"));
-        }
-        finally
-        {
-            button.IsEnabled = true;
-            _folderLookup = null;
-        }
+    private static async Task<ulong> MeasureFolderAsync(string path, CancellationToken token)
+    {
+        // A network filesystem can block inside enumeration after cancellation.
+        await FolderWorkers.WaitAsync(token).ConfigureAwait(false);
+        try { return await Task.Run(() => MeasureFolder(path, token), token).ConfigureAwait(false); }
+        finally { FolderWorkers.Release(); }
     }
 
     private static ulong MeasureFolder(string path, CancellationToken token)
@@ -73,20 +70,13 @@ public sealed partial class FileDetailView : UserControl
         return bytes;
     }
 
-    private async Task ReadSizesAsync()
+    private async Task ReadSizesAsync(CancellationToken token)
     {
-        if (_lookup is not null) return;
-        using var lookup = new CancellationTokenSource();
-        _lookup = lookup;
-        try
+        foreach (var batch in _rows.Chunk(4))
         {
-            foreach (var batch in _rows.Chunk(4))
-            {
-                if (lookup.IsCancellationRequested) return;
-                await Task.WhenAll(batch.Select(row => row.ReadMetadataAsync(lookup.Token)));
-            }
+            if (token.IsCancellationRequested) return;
+            await Task.WhenAll(batch.Select(row => row.ReadMetadataAsync(token)));
         }
-        finally { _lookup = null; }
     }
 }
 
@@ -94,6 +84,9 @@ public sealed class FileDetailRow : ObservableObject
 {
     private readonly FileReference _file;
     private string _metadata;
+    private bool _canMeasure = true;
+    private bool _measurementRequested;
+    public bool CanMeasure { get => _canMeasure; private set => Set(ref _canMeasure, value); }
 
     internal FileDetailRow(FileReference file)
     {
@@ -106,7 +99,28 @@ public sealed class FileDetailRow : ObservableObject
     public string Glyph => _file.IsFolder ? "\uE8B7" : "\uE8A5";
     public Visibility FolderActionVisibility => _file.IsFolder ? Visibility.Visible : Visibility.Collapsed;
     public string Metadata { get => _metadata; private set => Set(ref _metadata, value); }
-    internal void SetFolderSizeStatus(string status) => Metadata = $"{_file.TypeLabel} · {status}";
+    private void SetFolderSizeStatus(string status) => Metadata = $"{_file.TypeLabel} · {status}";
+
+    internal async Task MeasureAsync(Func<string, CancellationToken, Task<ulong>> measure, CancellationToken closed, TimeSpan timeout)
+    {
+        if (!CanMeasure || closed.IsCancellationRequested) return;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(closed);
+        deadline.CancelAfter(timeout);
+        CanMeasure = false;
+        _measurementRequested = true;
+        SetFolderSizeStatus(L("MeasuringFolder"));
+        try
+        {
+            var task = measure(Path, deadline.Token);
+            var size = await AwaitReadAsync(task, deadline.Token);
+            if (!closed.IsCancellationRequested) SetFolderSizeStatus(ClipboardFormats.FormatFileSize(size));
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            SetFolderSizeStatus(L("FileSizeUnknown"));
+        }
+        finally { CanMeasure = true; }
+    }
 
     internal async Task ReadMetadataAsync(CancellationToken closed)
     {
@@ -115,18 +129,18 @@ public sealed class FileDetailRow : ObservableObject
         try
         {
             if (_file.IsFolder)
-                await StorageFolder.GetFolderFromPathAsync(Path).AsTask(timeout.Token).WaitAsync(timeout.Token);
+                await AwaitReadAsync(StorageFolder.GetFolderFromPathAsync(Path).AsTask(timeout.Token), timeout.Token);
             else
             {
-                var file = await StorageFile.GetFileFromPathAsync(Path).AsTask(timeout.Token).WaitAsync(timeout.Token);
-                var properties = await file.GetBasicPropertiesAsync().AsTask(timeout.Token).WaitAsync(timeout.Token);
+                var file = await AwaitReadAsync(StorageFile.GetFileFromPathAsync(Path).AsTask(timeout.Token), timeout.Token);
+                var properties = await AwaitReadAsync(file.GetBasicPropertiesAsync().AsTask(timeout.Token), timeout.Token);
                 if (!closed.IsCancellationRequested) Metadata = _file.Describe(properties.Size);
             }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.COMException)
         {
-            if (!closed.IsCancellationRequested) Metadata = $"{_file.Describe()} · {L("FileUnavailable")}";
+            if (!closed.IsCancellationRequested && !_measurementRequested) Metadata = $"{_file.Describe()} · {L("FileUnavailable")}";
         }
     }
 

@@ -4,7 +4,7 @@ using System.Text;
 
 namespace ClipFlow.Core;
 
-public enum ContentKind { Text, Image, Files, Link = 5 }
+public enum ContentKind { Text, Image, Files }
 public enum HistoryLayout { Cards, List, Grid }
 public enum ThemeMode { System, Light, Dark }
 public enum BackdropLevel { Solid, Subtle, Standard, Strong }
@@ -17,7 +17,7 @@ public sealed record AppSettings(ThemeMode Theme = ThemeMode.System, bool Record
 public sealed record ClipboardRecord(string Id, ContentKind Kind, string? Text, string Hash,
     string? ImagePath, string? ThumbnailPath, int Width, int Height,
     DateTimeOffset CreatedAt, DateTimeOffset CopiedAt, bool IsFavorite, bool IsPinned = false,
-    ClipboardFormats? Formats = null)
+    ClipboardFormats? Formats = null, bool HasCorruptedMetadata = false)
 {
     public static int CompareRecent(ClipboardRecord left, ClipboardRecord right)
     {
@@ -29,39 +29,89 @@ public sealed record HistoryCursor(DateTimeOffset CopiedAt, string Id)
 {
     public static HistoryCursor FromRecord(ClipboardRecord record) => new(record.CopiedAt, record.Id);
 }
-public sealed record HistoryPreview(ClipboardRecord Metadata, string? Text, Uri? WebLink = null)
+public sealed record HistoryPreview(ClipboardRecord Metadata, string? Text, Uri? WebLink = null, int TextLength = 0)
 {
-    public static HistoryPreview FromRecord(ClipboardRecord record, int match = 0, bool textComplete = true) =>
-        new(record with { Text = null, Formats = null }, record.Text is { } text ? TextPages.PreviewAround(text, match) : null,
-            textComplete && record.Kind == ContentKind.Text ? ClipboardFormats.GetWebLink(record.Text) : null);
+    public static HistoryPreview FromRecord(ClipboardRecord record, int match = 0, bool textComplete = true, bool keepFormats = false) =>
+        new(record with
+            {
+                Text = null,
+                Formats = keepFormats && record.Kind is ContentKind.Image or ContentKind.Files ? record.Formats : null
+            },
+            record.Text is { } text ? TextPages.PreviewAround(text, match) : null,
+            textComplete && record.Kind == ContentKind.Text ? ClipboardFormats.GetWebLink(record.Text) : null,
+            record.Text?.Length ?? 0);
 }
 public sealed record HistoryPage(IReadOnlyList<HistoryPreview> Items, HistoryCursor? Next, long Revision)
 {
     public const int Size = 40;
 }
 public sealed record HistoryChange(long PreviousRevision, long Revision, ClipboardRecord? Updated,
-    IReadOnlyList<string> RemovedIds, bool Cleared = false, bool CleanupPending = false);
+    IReadOnlyList<string> RemovedIds, bool Cleared = false, bool CleanupPending = false, HistoryPreview? Preview = null);
 public sealed record CapturedContent(ContentKind Kind, string? Text, string Hash,
     string? ImagePath = null, string? ThumbnailPath = null, int Width = 0, int Height = 0,
     byte[]? ImagePng = null, byte[]? ThumbnailPng = null, ClipboardFormats? Formats = null);
 
+public readonly record struct ContentSortRank(int Bucket, int Rank);
+
 public static class FavoriteOrdering
 {
+    public const int ContentSortBucketPrefixLength = 510;
+
     public static IEnumerable<ClipboardRecord> Apply(IEnumerable<ClipboardRecord> records, FavoriteSortMode mode) =>
         records.Where(record => record.IsFavorite).OrderBy(record => record,
             Comparer<ClipboardRecord>.Create((left, right) => Compare(left, right, mode)));
 
-    public static int Compare(ClipboardRecord left, ClipboardRecord right, FavoriteSortMode mode)
+    public static int Compare(ClipboardRecord left, ClipboardRecord right, FavoriteSortMode mode) =>
+        Compare(left, left.Text, null, right, right.Text, null, mode);
+
+    public static int Compare(ClipboardRecord left, string? leftText, ClipboardRecord right, string? rightText, FavoriteSortMode mode) =>
+        Compare(left, leftText, null, right, rightText, null, mode);
+
+    public static int Compare(ClipboardRecord left, string? leftText, ContentSortRank? leftRank,
+        ClipboardRecord right, string? rightText, ContentSortRank? rightRank, FavoriteSortMode mode)
     {
         var pin = right.IsPinned.CompareTo(left.IsPinned);
         if (pin != 0) return pin;
         if (mode == FavoriteSortMode.Content)
         {
-            var content = StringComparer.CurrentCultureIgnoreCase.Compare(left.Text ?? L("Image"), right.Text ?? L("Image"));
+            var content = leftRank is { } l && rightRank is { } r && l.Bucket == r.Bucket
+                ? l.Rank.CompareTo(r.Rank)
+                : StringComparer.CurrentCultureIgnoreCase.Compare(leftText ?? L("Image"), rightText ?? L("Image"));
             if (content != 0) return content;
         }
         var time = mode == FavoriteSortMode.OldestCopy ? left.CopiedAt.CompareTo(right.CopiedAt) : right.CopiedAt.CompareTo(left.CopiedAt);
         return time != 0 ? time : StringComparer.Ordinal.Compare(left.Id, right.Id);
+    }
+
+    public static string? GetContentSortBucketKey(string? text)
+    {
+        if (text is null || text.Length < ContentSortBucketPrefixLength) return null;
+        var length = char.IsHighSurrogate(text[ContentSortBucketPrefixLength - 1])
+            ? ContentSortBucketPrefixLength - 1
+            : ContentSortBucketPrefixLength;
+        return text[..length];
+    }
+
+    public static Dictionary<string, ContentSortRank> BuildContentSortRanks(
+        IEnumerable<IReadOnlyList<(string Id, string Text)>> buckets)
+    {
+        var ranks = new Dictionary<string, ContentSortRank>(StringComparer.Ordinal);
+        var comparer = StringComparer.CurrentCultureIgnoreCase;
+        var bucketId = 0;
+        foreach (var bucket in buckets)
+        {
+            if (bucket.Count < 2) continue;
+            bucketId++;
+            var ordered = bucket.ToArray();
+            Array.Sort(ordered, (left, right) => comparer.Compare(left.Text, right.Text));
+            var rank = 0;
+            for (var i = 0; i < ordered.Length; i++)
+            {
+                if (i > 0 && comparer.Compare(ordered[i - 1].Text, ordered[i].Text) != 0) rank++;
+                ranks[ordered[i].Id] = new ContentSortRank(bucketId, rank);
+            }
+        }
+        return ranks;
     }
 }
 

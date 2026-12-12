@@ -1,11 +1,13 @@
 param(
     [Parameter(Mandatory)]
-    [string]$UploadPath
+    [string]$UploadPath,
+    [string]$ExpectedVersion
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repoPath = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'ReleaseFiles.ps1')
 $storeIdentity = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'StoreIdentity.json') -Raw -Encoding utf8 |
     ConvertFrom-Json
 $UploadPath = [IO.Path]::GetFullPath($UploadPath)
@@ -95,6 +97,10 @@ try {
         $manifest.Package.Identity.ProcessorArchitecture -eq 'x64'
     ) 'Packaged identity/version/architecture match Partner Center configuration'
 
+    if ($ExpectedVersion) {
+        Assert-Package ($manifest.Package.Identity.Version -eq $ExpectedVersion) "Packaged manifest version matches target version: $ExpectedVersion"
+    }
+
     Assert-Package (
         $manifest.Package.Properties.DisplayName -ceq $storeIdentity.DisplayName -and
         $manifest.Package.Properties.PublisherDisplayName -ceq $storeIdentity.PublisherDisplayName
@@ -166,10 +172,22 @@ if (!$makeAppx) {
     throw 'Windows SDK MakeAppx.exe was not found in restored BuildTools.'
 }
 
-& $makeAppx.FullName unpack /p $packageFile /d (Join-Path $workPath 'unpacked') /o |
+$unpackedPath = Join-Path $workPath 'unpacked'
+& $makeAppx.FullName unpack /p $packageFile /d $unpackedPath /o |
     Out-File (Join-Path $workPath 'makeappx-validation.txt') -Encoding utf8
 
 Assert-Package ($LASTEXITCODE -eq 0) 'Windows SDK MakeAppx unpack/validation succeeds without /nv'
+
+Assert-ClipFlowReleaseFiles $unpackedPath
+$report.Add('PASS: Release assemblies and all bundled license texts match the source distribution')
+
+foreach ($binary in 'ClipFlow.dll', 'ClipFlow.Core.dll') {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $unpackedPath $binary))
+    Assert-Package (
+        $info.FileVersion -eq $manifest.Package.Identity.Version -and
+        $info.ProductVersion -eq $manifest.Package.Identity.Version
+    ) "Packaged binary version matches manifest ($($manifest.Package.Identity.Version)): $binary"
+}
 
 $report.Add('SHA256: ' + (Get-FileHash -LiteralPath $UploadPath -Algorithm SHA256).Hash)
 $report.Add('SCOPE: structural validation only; not Partner Center acceptance or WACK certification.')

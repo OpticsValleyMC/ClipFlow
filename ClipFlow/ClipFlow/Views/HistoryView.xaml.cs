@@ -20,6 +20,7 @@ public sealed partial class HistoryView : UserControl
         InitializeComponent();
         _listWheel = new ListWheelScroll(HistoryList, distancePerNotch: 48);
         _gridWheel = new ListWheelScroll(HistoryGrid, distancePerNotch: 48);
+        RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => ApplyLayout());
         DataContextChanged += (_, _) =>
         {
             var next = DataContext as MainViewModel;
@@ -45,10 +46,27 @@ public sealed partial class HistoryView : UserControl
     private void OwnerChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName == nameof(MainViewModel.Layout)) ApplyLayout();
+        else if (args.PropertyName is nameof(MainViewModel.AppliedSearch) or nameof(MainViewModel.IsFavoritesPage))
+        {
+            var control = _layout == HistoryLayout.Grid ? (ListViewBase)HistoryGrid : HistoryList;
+            if (control.ItemsPanelRoot is not { } panel) return;
+            foreach (var child in panel.Children)
+            {
+                if (child is not ContentControl { Content: RecordViewModel record }) continue;
+                if (args.PropertyName == nameof(MainViewModel.AppliedSearch)) record.RefreshSearch();
+                else record.RefreshPins();
+            }
+        }
     }
 
     private void ApplyLayout()
     {
+        if (Visibility == Visibility.Collapsed)
+        {
+            HistoryList.ItemsSource = HistoryGrid.ItemsSource = null;
+            _layout = null;
+            return;
+        }
         var layout = _owner?.Layout ?? HistoryLayout.Cards;
         CardsButton.IsChecked = layout == HistoryLayout.Cards;
         ListButton.IsChecked = layout == HistoryLayout.List;
@@ -89,7 +107,8 @@ public sealed partial class HistoryView : UserControl
     private void SizeTiles()
     {
         if (HistoryGrid.ItemsPanelRoot is not ItemsWrapGrid panel || HistoryGrid.ActualWidth <= 0) return;
-        var width = Math.Max(1, HistoryGrid.ActualWidth - 16);
+        var horizontalPadding = HistoryGrid.Padding.Left + HistoryGrid.Padding.Right;
+        var width = Math.Max(1, HistoryGrid.ActualWidth - horizontalPadding);
         var columns = Math.Clamp((int)(width / 174), 1, 3);
         panel.MaximumRowsOrColumns = columns;
         panel.ItemWidth = Math.Floor(width / columns);

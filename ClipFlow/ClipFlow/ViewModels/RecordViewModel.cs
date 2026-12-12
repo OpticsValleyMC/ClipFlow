@@ -11,26 +11,43 @@ public sealed class RecordViewModel : ObservableObject
 {
     public ClipboardRecord Record { get; private set; }
     public Uri? WebLink { get; private set; }
-    public ContentKind DisplayKind => WebLink is null ? Record.Kind : ContentKind.Link;
     public string Id => Record.Id;
     private readonly string? _query;
     private readonly string? _preparedPreview;
+    private string? _basePreview;
+    private int _textLength;
     internal bool IsPreview => _query is not null;
-    public string SearchQuery => _query ?? _owner.Search;
+    internal bool IsSortTextTruncated => Record.Kind != ContentKind.Image && Record.Text is null && _textLength > 512;
+    internal string? SortText
+    {
+        get
+        {
+            if (Record.Kind == ContentKind.Image) return null;
+            if (Record.Text is { } text) return text;
+            if (IsSortTextTruncated && _basePreview is { Length: > 0 } preview && preview[^1] == '…')
+                return preview[..^1];
+            return _basePreview;
+        }
+    }
+    internal string? ContentSortBucketKey => Record.Kind == ContentKind.Image ? null : FavoriteOrdering.GetContentSortBucketKey(SortText);
+    internal bool HasDamagedFileReferences => Record.Kind == ContentKind.Files && !IsPreview
+        && (Record.HasCorruptedMetadata || Record.Formats?.Files is not { Count: > 0 });
+    public bool CanCopy => !HasDamagedFileReferences;
+    public string SearchQuery => _query ?? _owner.AppliedSearch;
     public string Preview
     {
         get
         {
             if (_preparedPreview is not null) return _preparedPreview;
             if (Record.Kind == ContentKind.Image) return L("ViewImage");
-            if (Record.Text is not { Length: > 0 } text) return "";
-            var match = SearchQuery.Length > 0 ? text.IndexOf(SearchQuery, StringComparison.OrdinalIgnoreCase) : -1;
-            return TextPages.PreviewAround(text, match);
+            if (_owner.SearchPreview(Id) is { } matched) return matched;
+            return _basePreview ?? "";
         }
     }
     public string CompactPreview => Record.Kind switch
     {
         ContentKind.Image => $"{KindLabel} · {ImageSizeLabel} · {Dimensions}",
+        ContentKind.Files when HasDamagedFileReferences => L("CorruptedFileHint"),
         ContentKind.Files when Record.Formats?.Files is { Count: 1 } files => $"{files[0].Name} · {files[0].Describe()}",
         ContentKind.Files when Record.Formats?.Files is { Count: > 1 } files => $"{files[0].Name} · {L("FilesCount", files.Count)}",
         _ => Preview
@@ -47,25 +64,24 @@ public sealed class RecordViewModel : ObservableObject
         if (version != _copyVersion) return;
         IsCopied = false; Raise(nameof(IsCopied)); Raise(nameof(CopyGlyph)); Raise(nameof(CopyLabel));
     }
-    public string DetailHint => DisplayKind switch
+    public string DetailHint => WebLink is not null ? KindLabel : Record.Kind switch
     {
         ContentKind.Image => L("ViewOriginalImage"),
-        ContentKind.Text => L("FullTextHintFormat", Record.Text?.Length ?? 0),
+        ContentKind.Text => L("FullTextHintFormat", _textLength),
+        ContentKind.Files when HasDamagedFileReferences => L("CorruptedFileHint"),
         ContentKind.Files => L("FilesCount", Record.Formats?.Files?.Count ?? 0),
         _ => KindLabel
     };
-    public string KindLabel => L(DisplayKind switch
+    public string KindLabel => L(WebLink is not null ? "WebLink" : Record.Kind switch
     {
         ContentKind.Image => "Image",
         ContentKind.Files => "Files",
-        ContentKind.Link => "WebLink",
         _ => "Text"
     });
-    public string TypeGlyph => DisplayKind switch
+    public string TypeGlyph => WebLink is not null ? "\uE71B" : Record.Kind switch
     {
         ContentKind.Image => "\uEB9F",
         ContentKind.Files => "\uE8B7",
-        ContentKind.Link => "\uE71B",
         _ => "\uE8FD"
     };
     public IEnumerable<FileCardItem> FilePreviews => Record.Formats?.Files?.Take(3).Select(file =>
@@ -130,27 +146,50 @@ public sealed class RecordViewModel : ObservableObject
     private bool _imageFailed;
     public Visibility ImageFailureVisibility => _imageFailed ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ImagePreviewVisibility => !_imageFailed ? Visibility.Visible : Visibility.Collapsed;
-    private BitmapImage? _thumbnail;
+    private int _thumbnailUsers;
     private readonly HistoryStore _store;
-    public BitmapImage? Thumbnail
+    public BitmapImage? Thumbnail { get; private set; }
+
+    internal void AcquireThumbnail()
     {
-        get
+        if (++_thumbnailUsers == 1 && !_imageFailed) LoadThumbnail();
+    }
+
+    internal void ReleaseThumbnail()
+    {
+        if (--_thumbnailUsers == 0) ClearThumbnail();
+    }
+
+    private void ClearThumbnail()
+    {
+        if (Thumbnail is not { } bitmap) return;
+        bitmap.ImageFailed -= ThumbnailFailed;
+        Thumbnail = null;
+        Raise(nameof(Thumbnail));
+    }
+
+    private void LoadThumbnail()
+    {
+        if (Record.Kind != ContentKind.Image) return;
+        try
         {
-            if (Record.Kind != ContentKind.Image || _imageFailed || _thumbnail is not null) return _thumbnail;
-            try
-            {
-                var path = _store.ResolveFile(Record.ThumbnailPath ?? Record.ImagePath ?? "");
-                if (!File.Exists(path)) { MarkImageFailed(); return null; }
-                // Set only the longer axis; fixing both dimensions would distort the source aspect ratio.
-                _thumbnail = new BitmapImage();
-                if (Record.Width >= Record.Height) _thumbnail.DecodePixelWidth = Math.Clamp(Record.Width, 1, ImageService.ThumbnailMaxEdge);
-                else _thumbnail.DecodePixelHeight = Math.Clamp(Record.Height, 1, ImageService.ThumbnailMaxEdge);
-                _thumbnail.ImageFailed += (_, _) => MarkImageFailed();
-                _thumbnail.UriSource = new Uri(path);
-            }
-            catch { MarkImageFailed(); }
-            return _thumbnail;
+            var uri = new Uri(_store.ResolveFile(Record.ThumbnailPath ?? Record.ImagePath ?? ""));
+            // WinUI opens the URI asynchronously. Set only the longer axis to preserve aspect ratio.
+            var bitmap = new BitmapImage();
+            if (Record.Width >= Record.Height) bitmap.DecodePixelWidth = Math.Clamp(Record.Width, 1, ImageService.ThumbnailMaxEdge);
+            else bitmap.DecodePixelHeight = Math.Clamp(Record.Height, 1, ImageService.ThumbnailMaxEdge);
+            Thumbnail = bitmap;
+            bitmap.ImageFailed += ThumbnailFailed;
+            bitmap.UriSource = uri;
+            Raise(nameof(Thumbnail));
         }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or UriFormatException
+            or IOException or NotSupportedException or System.Runtime.InteropServices.COMException) { MarkImageFailed(); }
+    }
+
+    private void ThumbnailFailed(object sender, ExceptionRoutedEventArgs args)
+    {
+        if (ReferenceEquals(sender, Thumbnail)) MarkImageFailed();
     }
     public ICommand CopyCommand { get; }
     public ICommand FavoriteCommand { get; }
@@ -159,6 +198,8 @@ public sealed class RecordViewModel : ObservableObject
     public RecordViewModel(ClipboardRecord record, MainViewModel owner)
     {
         Record = record;
+        _basePreview = record.Text is { } text ? TextPages.Preview(text) : null;
+        _textLength = record.Text?.Length ?? 0;
         if (record.Kind == ContentKind.Text) WebLink = ClipboardFormats.GetWebLink(record.Text);
         _owner = owner;
         _store = owner.Store;
@@ -168,18 +209,57 @@ public sealed class RecordViewModel : ObservableObject
         DetailCommand = new AsyncCommand(() => owner.ShowDetailAsync(this), owner.ReportError);
         PinCommand = new AsyncCommand(() => owner.PinAsync(this), owner.ReportError);
     }
-    internal RecordViewModel(HistoryPreview preview, MainViewModel owner, string query) : this(preview.Metadata, owner)
+    internal RecordViewModel(HistoryPreview preview, MainViewModel owner, string? query = null) : this(preview.Metadata, owner)
     {
-        _query = query;
-        _preparedPreview = preview.Text;
+        _basePreview = preview.Text;
+        _textLength = preview.TextLength;
         WebLink = preview.WebLink;
+        if (query is not null)
+        {
+            _query = query;
+            _preparedPreview = preview.Text;
+        }
+    }
+    internal HistoryPreview ToHistoryPreview() =>
+        new(Record with { Text = null, Formats = null }, _basePreview, WebLink, _textLength);
+    public void Update(HistoryPreview preview)
+    {
+        var previousPreview = _basePreview;
+        var previousLength = _textLength;
+        var previousLink = WebLink;
+        _basePreview = preview.Text;
+        _textLength = preview.TextLength;
+        WebLink = preview.WebLink;
+        UpdateCore(preview.Metadata, previewChanged: _basePreview != previousPreview || _textLength != previousLength,
+            linkChanged: WebLink != previousLink);
     }
     public void Update(ClipboardRecord record)
     {
+        var previousPreview = _basePreview;
+        var previousLength = _textLength;
+        var previousLink = WebLink;
+        if (record.Text is not null)
+        {
+            _basePreview = TextPages.Preview(record.Text);
+            _textLength = record.Text.Length;
+            if (record.Kind == ContentKind.Text) WebLink = ClipboardFormats.GetWebLink(record.Text);
+        }
+        UpdateCore(record, previewChanged: _basePreview != previousPreview || _textLength != previousLength,
+            linkChanged: WebLink != previousLink);
+    }
+    private void UpdateCore(ClipboardRecord record, bool previewChanged, bool linkChanged)
+    {
         var previous = Record;
+        var previousCanCopy = CanCopy;
         var retryImage = record.Kind == ContentKind.Image && (record.ImagePath != previous.ImagePath ||
             record.ThumbnailPath != previous.ThumbnailPath || (_imageFailed && record.CopiedAt != previous.CopiedAt));
         Record = record;
+        if (CanCopy != previousCanCopy)
+        {
+            Raise(nameof(CanCopy));
+            Raise(nameof(DetailHint));
+            Raise(nameof(CompactPreview));
+        }
         if (record.Kind == ContentKind.Image &&
             (record.Formats?.Image != previous.Formats?.Image || record.ImagePath != previous.ImagePath))
         {
@@ -188,8 +268,10 @@ public sealed class RecordViewModel : ObservableObject
         }
         if (retryImage)
         {
-            _imageFailed = false; _thumbnail = null;
-            Raise(nameof(Thumbnail)); Raise(nameof(ImageFailureVisibility)); Raise(nameof(ImagePreviewVisibility));
+            ClearThumbnail();
+            _imageFailed = false;
+            Raise(nameof(ImageFailureVisibility)); Raise(nameof(ImagePreviewVisibility));
+            if (_thumbnailUsers > 0 && Thumbnail is null) LoadThumbnail();
         }
         if (record.CopiedAt != previous.CopiedAt) { Raise(nameof(Timestamp)); Raise(nameof(ShortDate)); }
         if (record.IsFavorite != previous.IsFavorite)
@@ -200,30 +282,33 @@ public sealed class RecordViewModel : ObservableObject
         {
             Raise(nameof(PinLabel)); Raise(nameof(PinGlyph)); Raise(nameof(PinnedVisibility));
         }
-        if (record.Kind == ContentKind.Files && !SameFiles(record.Formats?.Files, previous.Formats?.Files))
+        if (record.Kind == ContentKind.Files && (!SameFiles(record.Formats?.Files, previous.Formats?.Files)
+            || record.HasCorruptedMetadata != previous.HasCorruptedMetadata))
         {
             Raise(nameof(FilePreviews)); Raise(nameof(CompactPreview)); Raise(nameof(DetailHint)); Raise(nameof(MoreFiles)); Raise(nameof(MoreFilesVisibility));
         }
-        if (record.Text != previous.Text)
+        if (linkChanged)
         {
-            if (record.Kind == ContentKind.Text)
-            {
-                WebLink = ClipboardFormats.GetWebLink(record.Text);
-                Raise(nameof(KindLabel)); Raise(nameof(TypeGlyph));
-            }
+            Raise(nameof(KindLabel)); Raise(nameof(TypeGlyph)); Raise(nameof(DetailHint));
+        }
+        if (previewChanged)
+        {
             Raise(nameof(Preview)); Raise(nameof(CompactPreview)); Raise(nameof(DetailHint));
         }
     }
     private static bool SameFiles(IReadOnlyList<FileReference>? left, IReadOnlyList<FileReference>? right) =>
         ReferenceEquals(left, right) || left is not null && right is not null && left.SequenceEqual(right);
-    public void RefreshPage() { Raise(nameof(PinActionVisibility)); Raise(nameof(PinnedVisibility)); Raise(nameof(Preview)); Raise(nameof(CompactPreview)); Raise(nameof(SearchQuery)); }
+    internal void RefreshSearch() { Raise(nameof(Preview)); Raise(nameof(CompactPreview)); Raise(nameof(SearchQuery)); }
+    internal void RefreshPins() { Raise(nameof(PinActionVisibility)); Raise(nameof(PinnedVisibility)); }
     internal void RefreshLanguage()
     {
         foreach (var property in new[] { nameof(Preview), nameof(CompactPreview), nameof(FilePreviews), nameof(MoreFiles), nameof(CopyLabel), nameof(DetailHint), nameof(KindLabel),
             nameof(Timestamp), nameof(ShortDate), nameof(Dimensions), nameof(ImageSizeLabel), nameof(FavoriteLabel), nameof(PinLabel) }) Raise(property);
     }
-    public void MarkImageFailed()
+    private void MarkImageFailed()
     {
-        _imageFailed = true; Raise(nameof(ImageFailureVisibility)); Raise(nameof(ImagePreviewVisibility));
+        _imageFailed = true;
+        ClearThumbnail();
+        Raise(nameof(ImageFailureVisibility)); Raise(nameof(ImagePreviewVisibility));
     }
 }

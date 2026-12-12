@@ -1,7 +1,7 @@
 <UserControl x:Class="ClipFlow.Views.SettingsView"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
-        <StackPanel Spacing="12" Padding="0,0,4,16">
+    <ScrollViewer Margin="0,0,-20,0" Padding="0,0,20,0" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+        <StackPanel Spacing="12" Padding="0,0,0,16">
             <Border Style="{StaticResource SettingCardStyle}">
                 <Grid ColumnSpacing="16">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
@@ -13,7 +13,7 @@
             <Border Style="{StaticResource SettingCardStyle}">
                 <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
                     <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_AppTheme}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_ThemeHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-                    <ComboBox Grid.Column="1" SelectedIndex="{Binding ThemeIndex, Mode=TwoWay}" SelectionChanged="Theme_Changed" IsEnabled="{Binding IsReady}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_AppTheme}}">
+                    <ComboBox Grid.Column="1" SelectedIndex="{Binding ThemeIndex, Mode=TwoWay}" IsEnabled="{Binding IsReady}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_AppTheme}}">
                         <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_FollowSystem}"/>
                         <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Light}"/>
                         <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Dark}"/>
@@ -23,7 +23,7 @@
             <Border Style="{StaticResource SettingCardStyle}">
                 <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
                     <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_Background}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_BackgroundHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-                    <ComboBox x:Name="BackdropBox" Grid.Column="1" SelectedIndex="{Binding BackdropIndex, Mode=TwoWay}" SelectionChanged="Backdrop_Changed" IsEnabled="{Binding IsReady}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_Background}}">
+                    <ComboBox x:Name="BackdropBox" Grid.Column="1" SelectedIndex="{Binding BackdropIndex, Mode=TwoWay}" IsEnabled="{Binding IsReady}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_Background}}">
                         <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SolidBackground}"/>
                         <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SubtleMica}"/>
                         <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_StandardMica}"/>
@@ -82,7 +82,7 @@
                         <TextBlock Text="{Binding Value, Source={StaticResource L_LaunchAtSignIn}}" FontWeight="SemiBold"/>
                         <TextBlock Text="{Binding StartupDescription}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                     </StackPanel>
-                    <ToggleSwitch x:Name="StartupToggle" Grid.Column="2" MinWidth="0" IsOn="{Binding StartupEnabled, Mode=TwoWay}" IsEnabled="{Binding CanChangeStartup}" Toggled="Startup_Toggled"
+                    <ToggleSwitch x:Name="StartupToggle" Grid.Column="2" MinWidth="0" IsOn="{Binding StartupEnabled, Mode=TwoWay}" IsEnabled="{Binding CanChangeStartup}"
                         OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_LaunchAtSignIn}}"/>
                 </Grid>
             </Border>
@@ -90,13 +90,13 @@
             <Border Style="{StaticResource SettingCardStyle}">
                 <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_RecordClipboard}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_RecordClipboardHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-                    <ToggleSwitch Grid.Column="1" IsOn="{Binding RecordingEnabled, Mode=TwoWay}" IsEnabled="{Binding IsReady}" Toggled="Recording_Toggled" OnContent="{Binding Value, Source={StaticResource L_Enabled}}" OffContent="{Binding Value, Source={StaticResource L_Paused}}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_EnableRecording}}"/>
+                    <ToggleSwitch Grid.Column="1" IsOn="{Binding RecordingEnabled, Mode=TwoWay}" IsEnabled="{Binding IsReady}" OnContent="{Binding Value, Source={StaticResource L_Enabled}}" OffContent="{Binding Value, Source={StaticResource L_Paused}}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_EnableRecording}}"/>
                 </Grid>
             </Border>
             <Border Style="{StaticResource SettingCardStyle}">
                 <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
                     <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_HistoryLimit}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_HistoryLimitHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-                    <NumberBox Grid.Column="1" Value="{Binding HistoryLimitValue, Mode=TwoWay}" IsEnabled="{Binding IsReady}" Minimum="10" Maximum="10000" SmallChange="10" SpinButtonPlacementMode="Compact" ValueChanged="Limit_Changed" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_HistoryLimitInput}}"/>
+                    <NumberBox Grid.Column="1" Value="{Binding HistoryLimitValue, Mode=TwoWay}" IsEnabled="{Binding IsReady}" Minimum="10" Maximum="10000" SmallChange="10" SpinButtonPlacementMode="Compact" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_HistoryLimitInput}}"/>
                 </Grid>
             </Border>
             <TextBlock Text="{Binding Value, Source={StaticResource L_DataManagement}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>

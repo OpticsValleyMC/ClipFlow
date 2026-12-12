@@ -75,9 +75,13 @@ public sealed record ClipboardFormats(IReadOnlyList<FileReference>? Files = null
         return string.IsNullOrEmpty(text) ? null : new CapturedContent(ContentKind.Text, text, ContentIdentity.TextHash(text));
     }
 
-    public static Uri? GetWebLink(string? text)
+    public static Uri? GetWebLink(string? text) => GetWebLink(text.AsSpan());
+
+    internal static Uri? GetWebLink(ReadOnlySpan<char> text)
     {
-        var candidate = text.AsSpan().Trim();
+        var candidate = text.Trim();
+        // System.Uri on .NET 8 rejects strings beyond this length.
+        if (candidate.Length > 65_519) return null;
         if (!candidate.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
             !candidate.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) return null;
 

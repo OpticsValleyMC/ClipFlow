@@ -42,7 +42,7 @@ public sealed partial class QuickHistoryWindow : Window
         _wheelScroll = new ListWheelScroll(RecordsList, distancePerNotch: 88);
         _wheelScroll.ViewChanged += ListViewChanged;
         AppWindow.SetPresenter(OverlappedPresenter.CreateForContextMenu());
-        AppWindow.IsShownInSwitchers = false;
+        try { AppWindow.IsShownInSwitchers = false; } catch (NotImplementedException) { }
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.SetBorderAndTitleBar(true, true); presenter.IsAlwaysOnTop = true;
@@ -97,11 +97,9 @@ public sealed partial class QuickHistoryWindow : Window
         SearchBox.Text = ""; FavoritesOnly.IsChecked = false;
         GetCursorPos(out var cursor);
         var work = DisplayArea.GetFromPoint(new PointInt32(cursor.X, cursor.Y), DisplayAreaFallback.Nearest).WorkArea;
-        AppWindow.Move(new PointInt32(cursor.X, cursor.Y));
-        var scale = GetDpiForWindow(NativeHandle) / 96d;
-        var width = Math.Min(work.Width, (int)(360 * scale));
-        var height = Math.Min(work.Height, (int)(400 * scale));
-        AppWindow.MoveAndResize(new RectInt32(Math.Clamp(cursor.X, work.X, work.X + work.Width - width), Math.Clamp(cursor.Y, work.Y, work.Y + work.Height - height), width, height));
+        var monitor = MonitorFromPoint(cursor, 2); // MONITOR_DEFAULTTONEAREST
+        var scale = GetScaleFactorForMonitor(monitor, out var percent) == 0 ? percent / 100d : 1d;
+        AppWindow.MoveAndResize(PickerBounds(work, cursor.X, cursor.Y, scale));
         _open = true;
         try
         {
@@ -111,6 +109,10 @@ public sealed partial class QuickHistoryWindow : Window
             if (Root.IsLoaded) _initialLoad.TrySetResult();
             await _initialLoad.Task.WaitAsync(TimeSpan.FromSeconds(2));
             if (!IsCurrent(generation)) return;
+            // Refine custom scaling only once the visible HWND belongs to the target monitor.
+            if (MonitorFromWindow(NativeHandle, 2) == monitor && GetDpiForWindow(NativeHandle) is > 0 and var dpi
+                && Math.Abs(scale - dpi / 96d) > .001)
+                AppWindow.MoveAndResize(PickerBounds(work, cursor.X, cursor.Y, dpi / 96d));
             if (!SearchBox.Focus(FocusState.Programmatic))
                 Root.DispatcherQueue.TryEnqueue(() => { if (IsCurrent(generation)) SearchBox.Focus(FocusState.Programmatic); });
             _ready = true;
@@ -121,6 +123,15 @@ public sealed partial class QuickHistoryWindow : Window
     }
 
     private bool IsCurrent(int generation) => _open && generation == _generation;
+
+    internal static RectInt32 PickerBounds(RectInt32 work, int x, int y, double scale)
+    {
+        scale = Math.Max(1d, scale);
+        var width = Math.Min(work.Width, (int)Math.Round(360 * scale));
+        var height = Math.Min(work.Height, (int)Math.Round(400 * scale));
+        return new RectInt32(Math.Clamp(x, work.X, work.X + work.Width - width),
+            Math.Clamp(y, work.Y, work.Y + work.Height - height), width, height);
+    }
 
     private Task ResetQueryAsync(bool debounce)
     {
@@ -152,7 +163,7 @@ public sealed partial class QuickHistoryWindow : Window
         {
             if (debounce) await Task.Delay(150, token);
             var page = await _owner.LoadQuickPageAsync(query, favorites, after, token);
-            if (!token.IsCancellationRequested && page.Revision < _latestChangeRevision)
+            while (!token.IsCancellationRequested && page.Revision < _latestChangeRevision)
                 page = await _owner.LoadQuickPageAsync(query, favorites, after, token);
             if (token.IsCancellationRequested) return;
             foreach (var item in page.Items)
@@ -185,14 +196,28 @@ public sealed partial class QuickHistoryWindow : Window
         if (_copying || _changing || !_records.Contains(record) || _pasteTarget is not { } target) return;
         _copying = true;
         var generation = _generation;
-        var copied = false;
+        ClipboardCopyResult copy = default;
         try
         {
-            copied = await _owner.CopyForPasteAsync(record.Id, () => IsCurrent(generation));
-            if (!copied || !IsCurrent(generation)) return;
-            var pasted = await target.PasteAsync(NativeHandle, () => IsCurrent(generation));
+            copy = await _owner.CopyForPasteAsync(record.Id, () => IsCurrent(generation));
+            if (!copy.Copied || !IsCurrent(generation)) return;
+            if (copy.ClipboardChanged || copy.SequenceNumber is not { } sequence)
+            {
+                SetStatus("AutoPasteClipboardChanged");
+                return;
+            }
+            var outcome = await target.PasteAsync(NativeHandle, () => IsCurrent(generation), sequence);
             if (!IsCurrent(generation)) return;
-            if (pasted) Dismiss();
+            if (outcome == PasteOutcome.Pasted) Dismiss();
+            else if (outcome == PasteOutcome.ClipboardChanged)
+            {
+                if (GetForegroundWindow() == NativeHandle || target.IsForeground)
+                {
+                    SetStatus("AutoPasteClipboardChanged");
+                    Activate(); SetForegroundWindow(NativeHandle);
+                }
+                else Dismiss();
+            }
             else if (GetForegroundWindow() == NativeHandle || target.IsForeground)
             {
                 SetStatus("AutoPasteFailed");
@@ -200,15 +225,15 @@ public sealed partial class QuickHistoryWindow : Window
             }
             else Dismiss();
         }
-        catch (InvalidDataException ex) when (!copied)
+        catch (InvalidDataException ex) when (!copy.Copied)
         {
             if (IsCurrent(generation)) StatusText.Text = ex.Message;
         }
-        catch { if (IsCurrent(generation)) SetStatus(copied ? "AutoPasteFailed" : "CopyFailed"); }
+        catch { if (IsCurrent(generation)) SetStatus(copy.Copied ? "AutoPasteFailed" : "CopyFailed"); }
         finally
         {
             _copying = false;
-            if (copied) _ = _owner.RecordPasteCopyAsync(record.Id);
+            if (copy.Copied) _ = _owner.RecordPasteCopyAsync(record.Id);
         }
     }
     private bool CanPasteFromKeyboard()
@@ -233,7 +258,7 @@ public sealed partial class QuickHistoryWindow : Window
             var change = delete ? await _owner.DeleteAsync(item) : await _owner.FavoriteAsync(item);
             if (!IsCurrent(generation)) return;
             if (change.Updated is { } updated) SetStatus(updated.IsFavorite ? "Favorited" : "Unfavorited");
-            else if (change.RemovedIds.Count > 0) SetStatus(change.CleanupPending ? "CleanupDeferred" : "Deleted");
+            else if (change.RemovedIds.Count > 0) SetStatus(change.CleanupPending ? "CleanupDeferred" : (delete ? "Deleted" : "Unfavorited"));
             else SetStatus("ActionFailed");
         }
         catch { if (IsCurrent(generation)) SetStatus("ActionFailed"); }
@@ -253,7 +278,7 @@ public sealed partial class QuickHistoryWindow : Window
         if (_loadingPage && _records.Count == 0) return;
 
         foreach (var id in change.RemovedIds) RemoveRecord(id);
-        if (change.Updated is { } updated) UpdateRecord(updated);
+        if (change.Updated is { } updated) UpdateRecord(updated, change.Preview);
         UpdateEmptyState();
     }
 
@@ -263,17 +288,27 @@ public sealed partial class QuickHistoryWindow : Window
         if (_records.FirstOrDefault(record => record.Id == id) is { } item) _records.Remove(item);
     }
 
-    private void UpdateRecord(ClipboardRecord record)
+    private void UpdateRecord(ClipboardRecord record, HistoryPreview? preview)
     {
         var query = SearchBox.Text;
-        var match = query.Length == 0 ? 0 : record.Text?.IndexOf(query, StringComparison.OrdinalIgnoreCase) ?? -1;
+        var current = _records.FirstOrDefault(item => item.Id == record.Id);
+        var match = 0;
+        if (query.Length > 0)
+        {
+            if (record.Text is not null)
+                match = record.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+            else if (current is null)
+            {
+                _ = ResetQueryAsync(debounce: false);
+                return;
+            }
+        }
         if (match < 0 || (FavoritesOnly.IsChecked == true && !record.IsFavorite))
         {
             RemoveRecord(record.Id);
             return;
         }
 
-        var current = _records.FirstOrDefault(item => item.Id == record.Id);
         if (current is null && _nextPage is { } next
             && (record.CopiedAt < next.CopiedAt || (record.CopiedAt == next.CopiedAt && StringComparer.Ordinal.Compare(record.Id, next.Id) < 0)))
             return;
@@ -281,7 +316,10 @@ public sealed partial class QuickHistoryWindow : Window
         var index = _records.Where(item => item != current).TakeWhile(item => ClipboardRecord.CompareRecent(item.Record, record) < 0).Count();
         if (current is null)
         {
-            _records.Insert(index, new RecordViewModel(HistoryPreview.FromRecord(record, match), _owner, query));
+            var entry = record.Text is not null ? HistoryPreview.FromRecord(record, match)
+                : preview is not null ? preview with { Metadata = preview.Metadata with { Formats = null } }
+                : HistoryPreview.FromRecord(record, match);
+            _records.Insert(index, new RecordViewModel(entry, _owner, query));
             _displayedIds.Add(record.Id);
         }
         else
@@ -332,6 +370,9 @@ public sealed partial class QuickHistoryWindow : Window
     }
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [DllImport("user32")] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32")] private static extern IntPtr MonitorFromPoint(Point point, uint flags);
+    [DllImport("user32")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("shcore")] private static extern int GetScaleFactorForMonitor(IntPtr monitor, out int percent);
     [DllImport("user32")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32")] private static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32")] private static extern IntPtr GetForegroundWindow();

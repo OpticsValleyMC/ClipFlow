@@ -18,6 +18,21 @@ if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) {
     throw 'Could not enumerate distributable source.'
 }
 
+# Reject sensitive input before creating even a partial archive. Never print a matched value.
+foreach ($file in $files) {
+    $sourcePath = Join-Path $repoPath $file
+    if ($file -match '(?i)(^|/)(bin|obj|artifacts|\.git|\.vs|AppPackages|StoreIdentity\.json|Package\.StoreAssociation\.xml)(/|$)|\.(db(-wal|-shm)?|sqlite3?|pfx|p12|key|pem|cer|der|crt|snk|user|binlog|log(\.old)?)$' -or
+        (Get-Item -LiteralPath $sourcePath -Force).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected private/build file or link: $file"
+    }
+    if ($file -match '^ClipFlow/ClipFlow/Assets/[^/]+\.(png|ico)$') { continue }
+    $content = Get-Content -LiteralPath $sourcePath -Raw -Encoding utf8
+    if ($content -cmatch '-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|CERTIFICATE)-----|(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|AKIA)[A-Za-z0-9_-]{16,}' -or
+        $content -match '(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|token)\b["'']?\s*[:=]\s*["''][^"''\r\n]{8,}["'']|\bBearer\s+[a-z0-9._~-]{16,}|PackageCertificateThumbprint>\s*[0-9a-f]{40}') {
+        throw "Possible embedded credential in $file. Review before exporting."
+    }
+}
+
 [xml]$versionProps=Get-Content -LiteralPath (Join-Path $repoPath 'ClipFlow/Directory.Build.props')
 $archivePath = Join-Path $workPath ("ClipFlow-$($versionProps.Project.PropertyGroup.FileVersion)-source.zip")
 
@@ -28,10 +43,6 @@ $archive = [IO.Compression.ZipFile]::Open($archivePath, [IO.Compression.ZipArchi
 try {
     foreach ($file in $files) {
         $sourcePath = Join-Path $repoPath $file
-
-        if ($file -match '(?i)(^|/)(bin|obj|artifacts|\.git|\.vs|AppPackages)(/|$)|\.(db|pfx|user)$') {
-            throw "Unexpected private/build file: $file"
-        }
 
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $archive,

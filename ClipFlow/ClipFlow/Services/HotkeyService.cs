@@ -4,10 +4,14 @@ namespace ClipFlow.Services;
 
 internal sealed class HotkeyService : IDisposable
 {
+    private const uint NonClientDestroy = 0x0082;
     private readonly IntPtr _window;
     private readonly Action _open;
     private readonly SubclassProc _callback;
-    private readonly bool _attached;
+    private bool _attached;
+#if DEBUG
+    internal bool AttachedForTest => _attached;
+#endif
     private int _id;
     private uint _modifiers, _key;
     private bool _disposed;
@@ -38,7 +42,8 @@ internal sealed class HotkeyService : IDisposable
     }
     private IntPtr WindowProc(IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam, UIntPtr id, UIntPtr data)
     {
-        if (!_disposed && message == 0x312 && (int)wParam.ToUInt64() == _id)
+        if (message == NonClientDestroy) Dispose();
+        if (!_disposed && _id != 0 && message == 0x312 && (int)wParam.ToUInt64() == _id)
         {
             try { _open(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
             return IntPtr.Zero;
@@ -50,7 +55,7 @@ internal sealed class HotkeyService : IDisposable
         if (_disposed) return;
         _disposed = true;
         if (_id != 0) UnregisterHotKey(_window, _id);
-        if (_attached) RemoveWindowSubclass(_window, _callback, 73);
+        if (_attached) { RemoveWindowSubclass(_window, _callback, 73); _attached = false; }
     }
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] private delegate IntPtr SubclassProc(IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam, UIntPtr id, UIntPtr data);
     [DllImport("user32", SetLastError = true)] private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);

@@ -1,6 +1,4 @@
 using static ClipFlow.Core.LocalizedStrings;
-using System.Runtime.InteropServices;
-using System.Security;
 using Windows.ApplicationModel;
 
 namespace ClipFlow.Services;
@@ -49,8 +47,11 @@ public sealed class StartupService
                 _ => new(false, false, "StartupUnavailable")
             };
         }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException or NotSupportedException or SecurityException or IOException)
-        { return new(false, false, "StartupReadFailed"); }
+        catch (Exception ex)
+        {
+            LifecycleLog.Write(enabled.HasValue ? "Change Windows startup registration" : "Read Windows startup registration", ex);
+            return new(false, false, "StartupReadFailed");
+        }
         finally { _gate.Release(); }
     }
     private static async Task<IStartupRegistration?> GetNativeAsync()

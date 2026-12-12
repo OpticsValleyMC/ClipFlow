@@ -1,10 +1,12 @@
 param(
-    [string]$ManifestPath
+    [string]$ManifestPath,
+    [string]$ExpectedVersion
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repoPath = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'ReleaseFiles.ps1')
 
 if (!$ManifestPath) {
     $ManifestPath = Join-Path $repoPath 'ClipFlow/ClipFlow/Package.appxmanifest'
@@ -50,10 +52,28 @@ Assert-Release (
 ) 'Identity is the configured local-development or Store identity'
 
 Assert-Release (
-    $identity.Version -match '^\d+\.\d+\.\d+\.\d+$' -and
+    $identity.Version -match '^\d+\.\d+\.\d+\.0$' -and
+    $version.Project.PropertyGroup.Version -eq $identity.Version -and
     $version.Project.PropertyGroup.FileVersion -eq $identity.Version -and
-    $version.Project.PropertyGroup.AssemblyVersion -eq $identity.Version
+    $version.Project.PropertyGroup.AssemblyVersion -eq $identity.Version -and
+    $version.Project.PropertyGroup.InformationalVersion -eq $identity.Version
 ) "Manifest and binary version agree: $($identity.Version)"
+
+[xml]$native = Get-Content -LiteralPath (Join-Path $repoPath 'ClipFlow/ClipFlow/app.manifest')
+Assert-Release ($native.assembly.assemblyIdentity.version -eq $identity.Version) 'Native manifest version matches the package'
+$licenses = Get-ClipFlowLicenses
+Assert-Release ($licenses.Count -gt 0) "Verified license inventory ($($licenses.Count) files)"
+
+if ($ExpectedVersion) {
+    Assert-Release ($identity.Version -eq $ExpectedVersion) "Manifest and build version match target version: $ExpectedVersion"
+}
+
+foreach ($doc in 'README.md', 'PRIVACY.md', 'docs/STORE-RELEASE.md', 'docs/VALIDATION.md') {
+    $docText = Get-Content -LiteralPath (Join-Path $repoPath $doc) -Raw -Encoding utf8
+    $versions = @([regex]::Matches($docText, '(?<![\d.])\d+\.\d+\.\d+\.\d+(?![\d.])') |
+        ForEach-Object Value | Where-Object { $_ -notlike '10.0.*' } | Sort-Object -Unique)
+    Assert-Release ($versions.Count -eq 1 -and $versions[0] -eq $identity.Version) "Release document matches version $($identity.Version): $doc"
+}
 
 $visual = $manifest.SelectSingleNode('//uap:VisualElements', $ns)
 
@@ -100,7 +120,7 @@ foreach ($asset in $assetNames) {
 
 $sourceFiles = Get-ChildItem -LiteralPath (Join-Path $repoPath 'ClipFlow'), (Join-Path $repoPath 'scripts') -Recurse -File |
     Where-Object {
-        $_.Extension -in '.cs', '.xaml', '.csproj', '.props', '.pubxml', '.ps1', '.json' -and
+        $_.Extension -in '.cs', '.xaml', '.csproj', '.props', '.targets', '.pubxml', '.ps1', '.json' -and
         $_.FullName -notmatch '[\\/](bin|obj|\.vs)[\\/]'
     }
 

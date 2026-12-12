@@ -47,7 +47,25 @@ try {
     } finally {
         $observer.Dispose()
     }
-    Write-Output 'PASS: test harness opt-in, reports, exit codes, timeout and fixture cleanup'
+
+    # Issue 14: verify Release or unmarked executables are rejected BEFORE launching any process.
+    $fakeDir = Join-Path $testPath 'release-stub'
+    New-Item -ItemType Directory -Path $fakeDir | Out-Null
+    $fakeExe = Join-Path $fakeDir 'ClipFlow.exe'
+    $fakeDll = Join-Path $fakeDir 'ClipFlow.dll'
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32/cmd.exe') -Destination $fakeExe
+    [IO.File]::WriteAllBytes($fakeDll, [Text.Encoding]::UTF8.GetBytes('Release binary without diagnostic marker'))
+    Assert-Rejected { Invoke-ClipFlowFixture $fakeExe 'preview-controls' $fakeDir 'should-not-run.txt' 5000 } 'missing Debug diagnostics marker'
+    Remove-Item -LiteralPath $fakeDir -Recurse -Force
+
+    # Issue 12: verify release readiness enforces an explicit target version when supplied.
+    [xml]$props = Get-Content -LiteralPath (Join-Path $repoPath 'ClipFlow/Directory.Build.props')
+    $current = [version]$props.Project.PropertyGroup.Version
+    $other = [version]::new($current.Major, $current.Minor, ($current.Build -bxor 1), 0)
+    & (Join-Path $PSScriptRoot 'Test-ReleaseReadiness.ps1') -ExpectedVersion $current.ToString() | Out-Null
+    Assert-Rejected { & (Join-Path $PSScriptRoot 'Test-ReleaseReadiness.ps1') -ExpectedVersion $other.ToString() } 'match target version'
+
+    Write-Output 'PASS: test harness opt-in, reports, exit codes, timeout, debug marker check, version gate and fixture cleanup'
 } finally {
     if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
     Remove-Item -LiteralPath $testPath

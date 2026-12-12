@@ -79,8 +79,8 @@
     <data name="FullTextHintFormat" xml:space="preserve"><value>查看全文 · {0:N0} 字符</value></data>
     <data name="HistoryCleared" xml:space="preserve"><value>历史记录和图片已清空</value></data>
     <data name="HistoryLimit" xml:space="preserve"><value>历史记录上限</value></data>
-    <data name="HistoryLimitHelp" xml:space="preserve"><value>10–10,000 条，超出时删除最旧记录（含收藏）</value></data>
-    <data name="HistoryLimitInput" xml:space="preserve"><value>历史记录数量上限</value></data>
+    <data name="HistoryLimitHelp" xml:space="preserve"><value>保留 10–10,000 条普通记录。超出时删除最旧的普通记录，收藏和置顶项会保留。</value></data>
+    <data name="HistoryLimitInput" xml:space="preserve"><value>普通历史记录数量上限</value></data>
     <data name="HistoryList" xml:space="preserve"><value>剪贴板历史记录</value></data>
     <data name="HistoryLoadFailed" xml:space="preserve"><value>无法读取本地记录，请重试</value></data>
     <data name="Image" xml:space="preserve"><value>图片</value></data>
@@ -92,8 +92,8 @@
     <data name="ImageReadLimit" xml:space="preserve"><value>图片超过读取上限。</value></data>
     <data name="ImageRequiresLocalCopy" xml:space="preserve"><value>图片必须先读取为本地副本，不能仅保存来源路径。</value></data>
     <data name="ImageThumbnail" xml:space="preserve"><value>图片缩略图</value></data>
-    <data name="ImageTooLarge" xml:space="preserve"><value>图片超过 64 MB，已跳过。</value></data>
-    <data name="ImageTooManyPixels" xml:space="preserve"><value>图片超过 1600 万像素，已跳过。</value></data>
+    <data name="ImageTooLarge" xml:space="preserve"><value>图片超过 896 MB，已跳过。</value></data>
+    <data name="ImageTooManyPixels" xml:space="preserve"><value>图片超过 2.1 亿像素，已跳过。</value></data>
     <data name="ImageUnavailable" xml:space="preserve"><value>图片无法加载，文件可能已丢失或损坏。</value></data>
     <data name="InvalidHash" xml:space="preserve"><value>无效内容哈希。</value></data>
     <data name="InvalidImageDimensions" xml:space="preserve"><value>图片尺寸无效。</value></data>
@@ -117,6 +117,7 @@
     <data name="OldestFirst" xml:space="preserve"><value>最早复制优先</value></data>
     <data name="OpenClipFlow" xml:space="preserve"><value>打开 ClipFlow</value></data>
     <data name="OperationFailedStorage" xml:space="preserve"><value>操作未完成，请重试。已有数据库会被保留；请检查本地目录的访问权限和可用空间。</value></data>
+    <data name="AppStartupFailed" xml:space="preserve"><value>ClipFlow 启动失败。请重新打开应用。</value></data>
     <data name="PanelShortcut" xml:space="preserve"><value>剪贴板浮窗快捷键</value></data>
     <data name="PanelShortcutHelp" xml:space="preserve"><value>在任何应用中按下快捷键，快速查找并复制记录</value></data>
     <data name="PasteItem" xml:space="preserve"><value>粘贴此记录</value></data>
@@ -220,9 +221,16 @@
     <data name="MeasuringFolder" xml:space="preserve"><value>正在计算大小…</value></data>
     <data name="TrayRecording" xml:space="preserve"><value>正在记录剪贴板</value></data>
     <data name="TrayPaused" xml:space="preserve"><value>记录已暂停</value></data>
+    <data name="TrayMenuDispatchFailed" xml:space="preserve"><value>无法打开托盘菜单。</value></data>
     <data name="OpenImageWindow" xml:space="preserve"><value>在新窗口中打开</value></data>
     <data name="PlainTextUnavailable" xml:space="preserve"><value>这条记录没有可复制的纯文本。</value></data>
     <data name="WebLink" xml:space="preserve"><value>网页链接</value></data>
     <data name="OpenInBrowser" xml:space="preserve"><value>在浏览器中打开</value></data>
     <data name="OpenWebLinkFailed" xml:space="preserve"><value>无法在默认浏览器中打开此链接。</value></data>
+    <data name="PauseNotSaved" xml:space="preserve"><value>已暂停本次记录，但未能保存设置；重启后将恢复之前的状态。</value></data>
+    <data name="AutoPasteClipboardChanged" xml:space="preserve"><value>剪贴板内容已变化，已取消自动粘贴</value></data>
+    <data name="SaveImageInsideStorage" xml:space="preserve"><value>不能另存到 ClipFlow 的内部数据目录，请选择其他文件夹。</value></data>
+    <data name="CorruptedMetadataNotice" xml:space="preserve"><value>部分记录的附加信息已损坏，其余记录已正常加载。请删除损坏的记录或重新复制。</value></data>
+    <data name="CorruptedFileRecord" xml:space="preserve"><value>这条文件记录的元数据已损坏，无法复制。请删除此记录或从资源管理器重新复制。</value></data>
+    <data name="CorruptedFileHint" xml:space="preserve"><value>记录元数据已损坏，请删除或重新复制</value></data>
 </root>

@@ -10,13 +10,20 @@ public static class SearchHighlight
     public static readonly DependencyProperty QueryProperty = DependencyProperty.RegisterAttached("Query", typeof(string), typeof(SearchHighlight), new PropertyMetadata("", Changed));
     public static string GetQuery(DependencyObject element) => (string)element.GetValue(QueryProperty);
     public static void SetQuery(DependencyObject element, string value) => element.SetValue(QueryProperty, value);
+    public static readonly DependencyProperty MatchBackgroundProperty = DependencyProperty.RegisterAttached(
+        "MatchBackground", typeof(Brush), typeof(SearchHighlight), new PropertyMetadata(null, Changed));
+    public static Brush GetMatchBackground(DependencyObject target) => (Brush)target.GetValue(MatchBackgroundProperty);
+    public static void SetMatchBackground(DependencyObject target, Brush value) => target.SetValue(MatchBackgroundProperty, value);
+    public static readonly DependencyProperty MatchForegroundProperty = DependencyProperty.RegisterAttached(
+        "MatchForeground", typeof(Brush), typeof(SearchHighlight), new PropertyMetadata(null, Changed));
+    public static Brush GetMatchForeground(DependencyObject target) => (Brush)target.GetValue(MatchForegroundProperty);
+    public static void SetMatchForeground(DependencyObject target, Brush value) => target.SetValue(MatchForegroundProperty, value);
     private static void Changed(DependencyObject sender, DependencyPropertyChangedEventArgs args)
     {
         if (sender is not TextBlock block) return;
         if (block.ReadLocalValue(ObserverProperty) == DependencyProperty.UnsetValue)
         {
-            block.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Apply(block));
-            block.ActualThemeChanged += (_, _) => Apply(block);
+            block.RegisterPropertyChangedCallback(TextBlock.TextProperty, (target, _) => Apply((TextBlock)target));
             block.SetValue(ObserverProperty, true);
         }
         Apply(block);
@@ -26,11 +33,12 @@ public static class SearchHighlight
     {
         block.TextHighlighters.Clear();
         var query = GetQuery(block);
-        if (string.IsNullOrEmpty(query)) return;
+        if (string.IsNullOrEmpty(query) || GetMatchBackground(block) is not { } background
+            || GetMatchForeground(block) is not { } foreground) return;
         var highlighter = new TextHighlighter
         {
-            Background = (Brush)Application.Current.Resources["SystemControlHighlightAccentBrush"],
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
+            Background = background,
+            Foreground = foreground
         };
         for (var start = 0; start <= block.Text.Length - query.Length;)
         {

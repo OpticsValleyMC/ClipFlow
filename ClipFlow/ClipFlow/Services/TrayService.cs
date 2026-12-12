@@ -11,6 +11,7 @@ internal sealed class TrayService : IDisposable
     internal const uint CallbackMessage = 0x8000 + 71;
     internal const uint OpenCommand = 0xCF01, ExitCommand = 0xCF02, ToggleRecordingCommand = 0xCF03, ToggleStartupCommand = 0xCF04, SettingsCommand = 0xCF05;
     private const uint ShowMenuMessage = 0x8000 + 72;
+    private const uint NonClientDestroy = 0x0082;
     private const uint IconId = 1;
     private readonly IntPtr _window, _icon, _menuWindow;
     private readonly Action _open, _exit, _toggleRecording, _openSettings;
@@ -22,7 +23,8 @@ internal sealed class TrayService : IDisposable
     private TrayMenuWindow? _fluentMenu;
     private readonly SubclassProc _callback;
     private readonly uint _taskbarCreated;
-    private bool _disposed, _subclassed, _version4, _menuQueued, _menuOpen;
+    private bool _disposed, _subclassed, _version4, _menuQueued, _menuOpen, _opening;
+    private long _menuGeneration;
     private Point _menuPoint;
     public bool IsAvailable { get; private set; }
     internal static string VersionLabel => AppInfo.VersionLabel;
@@ -45,12 +47,20 @@ internal sealed class TrayService : IDisposable
         _subclassed = SetWindowSubclass(_window, _callback, 71, 0);
         if (_subclassed && _icon != IntPtr.Zero && _menuWindow != IntPtr.Zero) AddIcon();
     }
-    private NotifyIconData Data() => new()
+    private NotifyIconData IconIdentity() => new()
     {
         Size = (uint)Marshal.SizeOf<NotifyIconData>(), Window = _window, Id = IconId,
-        Flags = 1 | 2 | 4 | 0x80, Callback = CallbackMessage, Icon = _icon,
-        Tip = Tooltip, Info = "", InfoTitle = ""
+        Tip = "", Info = "", InfoTitle = ""
     };
+    private NotifyIconData Data()
+    {
+        var data = IconIdentity();
+        data.Flags = 1 | 2 | 4 | 0x80;
+        data.Callback = CallbackMessage;
+        data.Icon = _icon;
+        data.Tip = Tooltip;
+        return data;
+    }
     private string Tooltip
     {
         get
@@ -68,6 +78,21 @@ internal sealed class TrayService : IDisposable
         {
 #if DEBUG
             TooltipForTest = data.Tip;
+#endif
+        }
+    }
+    internal void ShowNotice(string title, string message, bool error)
+    {
+        if (!IsAvailable || _disposed) return;
+        var data = IconIdentity();
+        data.Flags = 0x10; // NIF_INFO
+        data.InfoTitle = title.Length > 63 ? title[..63] : title;
+        data.Info = message.Length > 255 ? message[..255] : message;
+        data.InfoFlags = error ? 2u : 1u; // NIIF_WARNING / NIIF_INFO
+        if (Shell_NotifyIcon(1, ref data))
+        {
+#if DEBUG
+            LastNoticeForTest = data.Info;
 #endif
         }
     }
@@ -90,7 +115,8 @@ internal sealed class TrayService : IDisposable
         // Never allow a managed exception to cross the unmanaged callback boundary.
         try
         {
-            if (!_disposed && message == _taskbarCreated) { AddIcon(); return IntPtr.Zero; }
+            if (message == NonClientDestroy) Dispose();
+            if (!_disposed && _taskbarCreated != 0 && message == _taskbarCreated) { AddIcon(); return IntPtr.Zero; }
             if (!_disposed && message == CallbackMessage)
             {
                 var notification = (uint)lParam.ToInt64() & 0xFFFF;
@@ -103,7 +129,7 @@ internal sealed class TrayService : IDisposable
             if (!_disposed && message == ShowMenuMessage)
             {
                 _menuQueued = false;
-                _ = ShowFluentMenuAsync();
+                if (!_opening) _ = DrainMenuRequestsAsync();
                 return IntPtr.Zero;
             }
             if (!_disposed && message == 0x111)
@@ -116,20 +142,20 @@ internal sealed class TrayService : IDisposable
                 if (command == ToggleStartupCommand) { if (_startupState().CanChange) _toggleStartup(); return IntPtr.Zero; }
             }
         }
-        catch { /* The app remains reachable and future callbacks continue. */ }
+        catch (Exception ex) { LifecycleLog.Write("Handle tray notification", ex); }
         return DefSubclassProc(hwnd, message, wParam, lParam);
     }
     private IntPtr CreateMenu()
     {
+        var state = _recordingState();
+        var startup = _startupState();
         var menu = CreatePopupMenu();
         if (menu == IntPtr.Zero) return menu;
         AppendMenu(menu, 0x3, 0, VersionLabel); // Disabled information row.
         AppendMenu(menu, 0x800, 0, null);
         AppendMenu(menu, 0, OpenCommand, L("OpenClipFlow"));
-        var state = _recordingState();
         AppendMenu(menu, state.Ready ? 0u : 0x3u, ToggleRecordingCommand,
             !state.Ready ? L("RecordingUnavailable") : state.Recording ? L("PauseRecording") : L("ResumeRecording"));
-        var startup = _startupState();
         AppendMenu(menu, (startup.CanChange ? 0u : 0x3u) | (startup.Enabled ? 0x8u : 0u), ToggleStartupCommand, L("LaunchAtSignIn"));
         AppendMenu(menu, 0x800, 0, null);
         AppendMenu(menu, 0, SettingsCommand, L("Settings"));
@@ -139,12 +165,25 @@ internal sealed class TrayService : IDisposable
     }
     private void QueueMenu(UIntPtr coordinates)
     {
-        if (_menuQueued || _menuOpen) return;
         var packed = coordinates.ToUInt64();
-        _menuPoint = new Point { X = (short)(packed & 0xFFFF), Y = (short)(packed >> 16 & 0xFFFF) };
-        if (!_version4 || (_menuPoint.X == -1 && _menuPoint.Y == -1)) GetCursorPos(out _menuPoint);
-        // Finish the Shell's notification before entering the native menu message loop.
-        _menuQueued = PostMessage(_window, ShowMenuMessage, UIntPtr.Zero, IntPtr.Zero);
+        var point = new Point { X = (short)(packed & 0xFFFF), Y = (short)(packed >> 16 & 0xFFFF) };
+        if (!_version4 || (point.X == -1 && point.Y == -1)) GetCursorPos(out point);
+
+        // Do not restart an in-flight ShowAt for duplicate Shell callbacks.
+        var sameAnchor = Math.Abs(point.X - _menuPoint.X) <= 4 && Math.Abs(point.Y - _menuPoint.Y) <= 4;
+        if (sameAnchor && _menuOpen && (_opening || _fluentMenu is { IsMenuOpen: true, HasForeground: true })) return;
+        _menuPoint = point;
+        _menuGeneration++;
+        // Finish the current ShowAt before processing the latest coordinates.
+        // Canceling from the Shell callback can synchronously reenter the open loop.
+        if (_opening) return;
+        if (_fluentMenu is { } active) SetForegroundWindow(active.NativeHandle);
+        ScheduleMenu();
+    }
+    private void ScheduleMenu()
+    {
+        if (!_menuQueued && !_disposed)
+            _menuQueued = PostMessage(_window, ShowMenuMessage, UIntPtr.Zero, IntPtr.Zero);
     }
     private void ShowMenu()
     {
@@ -176,11 +215,22 @@ internal sealed class TrayService : IDisposable
         if (_disposed) return;
         if (command is OpenCommand or ExitCommand or ToggleRecordingCommand or ToggleStartupCommand or SettingsCommand)
             PostMessage(_window, 0x111, new UIntPtr(command), IntPtr.Zero);
-        else { var data = Data(); Shell_NotifyIcon(3, ref data); }
+        else { var data = IconIdentity(); Shell_NotifyIcon(3, ref data); }
     }
-    private async Task ShowFluentMenuAsync()
+    private async Task DrainMenuRequestsAsync()
     {
-        if (_menuOpen || _disposed) return;
+        _opening = true;
+        var generation = _menuGeneration;
+        try { await ShowFluentMenuAsync(generation, _menuPoint); }
+        finally
+        {
+            _opening = false;
+            if (generation != _menuGeneration) ScheduleMenu();
+        }
+    }
+    private async Task ShowFluentMenuAsync(long generation, Point point, bool retry = true)
+    {
+        if (_disposed || generation != _menuGeneration) return;
         _menuOpen = true;
 #if DEBUG
         LastMenuCommandForTest = 0;
@@ -188,42 +238,72 @@ internal sealed class TrayService : IDisposable
 #endif
         try
         {
-            await _refreshStartup();
-            if (_disposed) return;
-            // A fresh XamlRoot avoids stale popup input state after hiding the
-            // previous host. Close it only after its input callback has returned.
-            var previous = _fluentMenu;
-            _fluentMenu = null;
-            previous?.Shutdown();
-            var current = new TrayMenuWindow(command =>
+            if (_fluentMenu is null)
+            {
+                var current = new TrayMenuWindow(command =>
                 {
 #if DEBUG
                     LastMenuCommandForTest = command;
 #endif
                     if (!_disposed) PostMessage(_window, 0x111, new UIntPtr(command), IntPtr.Zero);
                 });
-            _fluentMenu = current;
-            current.Dismissed += () => { if (ReferenceEquals(_fluentMenu, current)) _menuOpen = false; };
-            await current.ShowAsync(_menuPoint.X, _menuPoint.Y, _theme(), _recordingState(), _startupState());
+                _fluentMenu = current;
+                current.Dismissed += () => { if (ReferenceEquals(_fluentMenu, current)) _menuOpen = false; };
+            }
+            var menu = _fluentMenu;
+            menu.Dismiss();
+            _menuOpen = true;
+            // Refresh startup state in the background so the right-click menu appears immediately.
+            _ = RefreshStartupForOpenMenuAsync(menu, generation);
+            await menu.ShowAsync(point.X, point.Y, _theme(), _recordingState(), _startupState());
+            if (generation != _menuGeneration || _disposed) return;
+            if (!menu.IsMenuOpen) _menuOpen = false;
+        }
+        catch (OperationCanceledException) when (generation != _menuGeneration || _disposed)
+        {
+            if (generation == _menuGeneration) _menuOpen = false;
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine(ex);
+            if (_disposed || generation != _menuGeneration) return;
+            LifecycleLog.Write("Show tray menu", ex);
 #if DEBUG
             LastMenuErrorForTest = ex.ToString();
 #endif
-            _fluentMenu?.Dismiss(); _menuOpen = false;
-            if (!_disposed) ShowMenu(); // Keep every command reachable if XAML cannot create a popup.
+            var failed = _fluentMenu;
+            _fluentMenu = null;
+            LifecycleLog.TryRun("Close failed tray menu", () => failed?.Shutdown());
+            _menuOpen = false;
+            if (retry)
+            {
+                await ShowFluentMenuAsync(generation, _menuPoint, false);
+                return;
+            }
+            // Reserve the modal fallback for a genuinely unavailable WinUI platform.
+            if (ex is NotSupportedException or NotImplementedException && !_disposed && generation == _menuGeneration)
+                LifecycleLog.TryRun("Show native tray menu", ShowMenu);
         }
+    }
+
+    private async Task RefreshStartupForOpenMenuAsync(TrayMenuWindow menu, long generation)
+    {
+        try
+        {
+            await _refreshStartup();
+            if (!_disposed && generation == _menuGeneration && ReferenceEquals(_fluentMenu, menu) && menu.IsMenuOpen)
+                menu.UpdateItems(_recordingState(), _startupState());
+        }
+        catch (Exception ex) { LifecycleLog.Write("Refresh tray startup state", ex); }
     }
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        _fluentMenu?.Shutdown();
-        var data = Data(); Shell_NotifyIcon(2, ref data);
         IsAvailable = false;
         if (_subclassed) { RemoveWindowSubclass(_window, _callback, 71); _subclassed = false; }
+        LifecycleLog.TryRun("Close tray menu window", () => _fluentMenu?.Shutdown());
+        var data = IconIdentity();
+        Shell_NotifyIcon(2, ref data); // NIM_DELETE identifies the icon by HWND and ID.
         if (_menuWindow != IntPtr.Zero) DestroyWindow(_menuWindow);
         if (_icon != IntPtr.Zero) DestroyIcon(_icon);
     }
@@ -261,7 +341,28 @@ internal sealed class TrayService : IDisposable
         return CreateIconFromResourceEx(bytes, (uint)bytes.Length, true, 0x30000, size, size, 0);
     }
 #if DEBUG
+    internal static void CheckWindowDestructionForTest()
+    {
+        var window = CreateWindowEx(0x80, "STATIC", "ClipFlow subclass test", 0x80000000,
+            -32000, -32000, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        if (window == IntPtr.Zero) throw new InvalidOperationException("Could not create the test window.");
+        try
+        {
+            using var tray = new TrayService(window, () => { }, () => { }, () => { }, () => { },
+                () => (true, false), () => new(false, false, "StartupUnavailable"),
+                () => Task.CompletedTask, () => { }, () => ThemeMode.System);
+            using var hotkey = new HotkeyService(window, () => { });
+            if (!tray._subclassed || !hotkey.AttachedForTest || !DestroyWindow(window))
+                throw new InvalidOperationException("Could not destroy a window with both subclasses attached.");
+            window = IntPtr.Zero;
+            if (tray._subclassed || hotkey.AttachedForTest || tray.IsAvailable)
+                throw new InvalidOperationException("A subclass survived WM_NCDESTROY.");
+        }
+        finally { if (window != IntPtr.Zero) DestroyWindow(window); }
+    }
+
     internal string TooltipForTest { get; private set; } = "";
+    internal string LastNoticeForTest { get; private set; } = "";
     internal uint LastMenuCommandForTest { get; private set; }
     internal string? LastMenuErrorForTest { get; private set; }
     internal async Task<(int X, int Y, IntPtr Window)> MenuItemCenterForTestAsync(uint position)
@@ -285,13 +386,18 @@ internal sealed class TrayService : IDisposable
     {
         get { GetWindowThreadProcessId(GetForegroundWindow(), out var process); return FluentMenuOpenForTest && process == Environment.ProcessId; }
     }
+    internal (double Width, double Height, bool HostTransparent) CheckLayoutForTest() => _fluentMenu!.CheckLayoutForTest();
     internal bool StandardMenuForTest => _fluentMenu?.UsesStandardMenu == true;
     internal void CancelMenuForTest() => _fluentMenu?.DispatcherQueue.TryEnqueue(() => _fluentMenu.Dismiss());
     internal bool MenuOpenForTest => _menuOpen;
     internal void RequestMenuForTest()
     {
         GetCursorPos(out var point);
-        var packed = (uint)(ushort)point.X | ((uint)(ushort)point.Y << 16);
+        RequestMenuAtForTest(point.X, point.Y);
+    }
+    internal void RequestMenuAtForTest(int x, int y)
+    {
+        var packed = (uint)(ushort)x | ((uint)(ushort)y << 16);
         PostMessage(_window, CallbackMessage, new UIntPtr(packed), new IntPtr(0x7B | (IconId << 16)));
     }
     internal void RequestLegacyRightButtonForTest() => PostMessage(_window, CallbackMessage, UIntPtr.Zero, new IntPtr(0x205 | (IconId << 16)));

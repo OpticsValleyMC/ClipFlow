@@ -100,6 +100,37 @@ function Wait-ClipFlowFixture {
     if ($Process.ExitCode -ne 0) { throw "$Description exited with code $($Process.ExitCode)." }
 }
 
+function Assert-ClipFlowDebugExecutable {
+    param([Parameter(Mandatory)][string]$Executable)
+
+    if (!(Test-Path -LiteralPath $Executable -PathType Leaf)) {
+        throw "Debug diagnostic executable not found: $Executable"
+    }
+    $directory = Split-Path ([IO.Path]::GetFullPath($Executable)) -Parent
+    $assembly = Join-Path $directory 'ClipFlow.dll'
+    if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) {
+        throw "Refusing to launch non-diagnostic executable (missing ClipFlow.dll marker): $Executable"
+    }
+    # ECMA-335 CustomAttribute blob for AssemblyMetadata("ClipFlow.Diagnostics", "Enabled"), emitted only in Debug builds.
+    $keyBytes = [Text.Encoding]::UTF8.GetBytes('ClipFlow.Diagnostics')
+    $valueBytes = [Text.Encoding]::UTF8.GetBytes('Enabled')
+    $marker = [byte[]](0x01, 0x00, [byte]$keyBytes.Length) + $keyBytes + [byte[]]([byte]$valueBytes.Length) + $valueBytes + [byte[]](0x00, 0x00)
+    $bytes = [IO.File]::ReadAllBytes($assembly)
+    $found = $false
+    $limit = $bytes.Length - $marker.Length
+    for ($i = 0; $i -le $limit; $i++) {
+        if ($bytes[$i] -ne $marker[0] -or $bytes[$i + 2] -ne $marker[2]) { continue }
+        $matched = $true
+        for ($j = 1; $j -lt $marker.Length; $j++) {
+            if ($bytes[$i + $j] -ne $marker[$j]) { $matched = $false; break }
+        }
+        if ($matched) { $found = $true; break }
+    }
+    if (!$found) {
+        throw "Refusing to launch Release or non-diagnostic executable (missing Debug diagnostics marker): $Executable"
+    }
+}
+
 function Invoke-ClipFlowFixture {
     param(
         [string]$Executable,
@@ -109,6 +140,7 @@ function Invoke-ClipFlowFixture {
         [int]$TimeoutMilliseconds
     )
 
+    Assert-ClipFlowDebugExecutable $Executable
     $process = $null
     $previousScenario = $env:CLIPFLOW_SELF_TEST
     $previousData = $env:CLIPFLOW_TEST_DATA_ROOT

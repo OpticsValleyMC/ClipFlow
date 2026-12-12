@@ -69,6 +69,7 @@ internal static class IntegrationScenario
                 var list = (ListView)history.FindName("HistoryList");
                 var grid = (GridView)history.FindName("HistoryGrid");
                 vm.Search = "集成验收";
+                await WaitAsync(() => vm.AppliedSearch == "集成验收");
                 await vm.ChangeLayoutAsync(HistoryLayout.List);
                 Assert(list.ItemsSource == vm.Records && grid.ItemsSource is null && vm.Records.Single() == first,
                     "切换到列表时未保留搜索结果。");
@@ -81,7 +82,7 @@ internal static class IntegrationScenario
             var originalTime = first.Record.CopiedAt;
             await CheckAsync("repeat copy updates time without inserting", async () =>
             {
-                await SetTextAsync(first.Record.Text!);
+                await SetTextAsync((await vm.Store.FindAsync(first.Id))!.Text!);
                 await WaitAsync(() => vm.Records[0].Record.CopiedAt > originalTime);
                 Assert(vm.Records.Count == 1, "重复内容生成了新记录。");
             });
@@ -91,9 +92,10 @@ internal static class IntegrationScenario
                 var longText = "长文开头\r\n" + string.Concat(Enumerable.Repeat(line, 12_000)) + "长文末尾🚀";
                 await SetTextAsync(longText);
                 await WaitAsync(() => vm.Records.Count == 2);
-                var item = vm.Records.Single(r => r.Record.Text == longText);
-                Assert(item.Preview.Length <= 513, "列表仍在布局完整长文。");
-                var dialog = createDetailDialog(item);
+                var item = vm.Records.Single(r => r.Preview.StartsWith("长文开头", StringComparison.Ordinal));
+                Assert(item.Preview.Length <= 513 && item.Record.Text is null, "列表仍在布局或持有完整长文。");
+                var fullItem = new RecordViewModel((await vm.Store.FindAsync(item.Id))!, vm);
+                var dialog = createDetailDialog(fullItem);
                 var operation = dialog.ShowAsync();
                 try
                 {
@@ -113,7 +115,7 @@ internal static class IntegrationScenario
                 }
                 finally { dialog.Hide(); await operation; }
                 resize(760, 560); await WaitAsync(() => root.ActualWidth < 800);
-                var narrowDialog = createDetailDialog(item);
+                var narrowDialog = createDetailDialog(fullItem);
                 var narrowOperation = narrowDialog.ShowAsync();
                 try
                 {
@@ -123,7 +125,7 @@ internal static class IntegrationScenario
                 }
                 finally { narrowDialog.Hide(); await narrowOperation; resize(1100, 760); }
                 await WaitAsync(() => root.ActualWidth > 1000);
-                var second = new HistoryStore(rootPath); await second.InitializeAsync();
+                using var second = new HistoryStore(rootPath); await second.InitializeAsync();
                 Assert((await second.LoadAsync()).Single(r => r.Id == item.Id).Text == longText, "重启后的长文被截断。");
                 await vm.DeleteAsync(item);
                 // Bounded oversized input must not compromise subsequent events.
@@ -135,8 +137,12 @@ internal static class IntegrationScenario
                 await vm.FavoriteAsync(first);
                 navigate("favorites"); Assert(vm.Records.Count == 1 && vm.Records[0].Record.IsFavorite, "收藏筛选失败。");
                 Assert(moreButton.Visibility == Visibility.Collapsed, "收藏夹仍显示清空历史。");
-                vm.Search = "不会匹配的关键词"; Assert(vm.Records.Count == 0, "搜索空状态失败。");
-                vm.Search = "集成验收"; Assert(vm.Records.Count == 1, "搜索失败。");
+                vm.Search = "不会匹配的关键词";
+                await WaitAsync(() => vm.AppliedSearch == "不会匹配的关键词");
+                Assert(vm.Records.Count == 0, "搜索空状态失败。");
+                vm.Search = "集成验收";
+                await WaitAsync(() => vm.AppliedSearch == "集成验收");
+                Assert(vm.Records.Count == 1, "搜索失败。");
                 await vm.CopyAsync(first); await Task.Delay(300);
                 Assert((await vm.Store.LoadAsync()).Count == 1, "内部复制产生重复记录。");
                 navigate("recent");
@@ -149,7 +155,7 @@ internal static class IntegrationScenario
                 Assert(recordingAction.ActualWidth == 32 && recordingAction.ActualHeight == 32 &&
                     Math.Abs(pausePosition.Y + 16 - labelPosition.Y - compactStatus.ActualHeight / 2) <= 1,
                     "暂停按钮应为 32 DIP 方形并与状态文字垂直居中。");
-                await vm.UpdateSettingsAsync(vm.Settings with { RecordingEnabled = false });
+                await vm.UpdateSettingsAsync(settings => settings with { RecordingEnabled = false });
                 Assert(status.IsOpen && status.Severity == InfoBarSeverity.Error && compactStatusGroup.Visibility == Visibility.Collapsed,
                     "暂停后没有显示红色横幅。");
                 ((InfoBar)root.FindName("Feedback")).IsOpen = false;
@@ -162,7 +168,7 @@ internal static class IntegrationScenario
                 await RenderAsync(root, Path.Combine(rootPath, "recent-paused.png"));
                 await SetTextAsync("此内容在暂停期间复制，不能保存。"); await Task.Delay(300);
                 Assert((await vm.Store.LoadAsync()).Count == 1, "暂停未生效。");
-                await vm.UpdateSettingsAsync(vm.Settings with { RecordingEnabled = true });
+                await vm.UpdateSettingsAsync(settings => settings with { RecordingEnabled = true });
                 Assert(!status.IsOpen && compactStatusGroup.Visibility == Visibility.Visible, "继续记录状态未恢复。");
                 var excluded = new DataPackage(); excluded.SetText("明确禁止历史保存的测试内容");
                 await SetDataAsync(excluded, false); await Task.Delay(400);
@@ -186,8 +192,8 @@ internal static class IntegrationScenario
                 var image = vm.Records.Single(r => r.Record.Kind == ContentKind.Image);
                 Assert(image.Record.Width == 320 && image.Record.Height == 180, "图片尺寸失败。");
                 Assert(File.Exists(vm.Store.ResolveFile(image.Record.ThumbnailPath!)), "缩略图未保存。");
+                await WaitAsync(() => image.Thumbnail is { PixelWidth: > 0 });
                 var preview = image.Thumbnail!;
-                await WaitAsync(() => preview.PixelWidth > 0);
                 Assert(Math.Abs((double)preview.PixelWidth / preview.PixelHeight - 320d / 180) < .01, "图片预览宽高比不正确。");
                 var before = image.Record.CopiedAt;
                 await SetDataAsync(data);
@@ -320,17 +326,23 @@ internal static class IntegrationScenario
             {
                 var record = vm.Records.Single(r => r.Record.Kind == ContentKind.Image).Record;
                 var missing = new RecordViewModel(record with { ThumbnailPath = "images/missing-fixture.png" }, vm);
-                _ = missing.Thumbnail;
-                Assert(missing.ImageFailureVisibility == Visibility.Visible, "缺失文件未显示占位。");
                 var corruptPath = vm.Store.ResolveFile("images/corrupt-fixture.png");
                 await File.WriteAllBytesAsync(corruptPath, new byte[] { 1, 2, 3 });
                 var corrupt = new RecordViewModel(record with { ThumbnailPath = "images/corrupt-fixture.png" }, vm);
                 // WinUI defers decoding until an Image uses the BitmapImage in the visual tree.
-                var fixture = new Microsoft.UI.Xaml.Controls.Image { Source = corrupt.Thumbnail, Width = 32, Height = 32, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+                var fixture = new RecordCard { DataContext = missing, Width = 300, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
                 var panel = (Microsoft.UI.Xaml.Controls.Panel)root;
                 panel.Children.Add(fixture);
-                try { await WaitAsync(() => corrupt.ImageFailureVisibility == Visibility.Visible); }
+                try
+                {
+                    await WaitAsync(() => missing.ImageFailureVisibility == Visibility.Visible);
+                    fixture.DataContext = corrupt;
+                    await WaitAsync(() => corrupt.ImageFailureVisibility == Visibility.Visible);
+                    corrupt.Update(record);
+                    await WaitAsync(() => corrupt.Thumbnail is { PixelWidth: > 0 });
+                }
                 finally { panel.Children.Remove(fixture); File.Delete(corruptPath); }
+                await WaitAsync(() => corrupt.Thumbnail is null);
             });
             await CheckAsync("HD thumbnail, original image zoom and corrupt original recovery", async () =>
             {
@@ -348,8 +360,8 @@ internal static class IntegrationScenario
                 var data = new DataPackage(); data.SetBitmap(RandomAccessStreamReference.CreateFromStream(stream));
                 await SetDataAsync(data); await WaitAsync(() => vm.Records.Count == 3);
                 var image = vm.Records.Single(r => r.Record.Width == 1920);
+                await WaitAsync(() => image.Thumbnail is { PixelWidth: > 0 });
                 var thumbnail = image.Thumbnail!;
-                await WaitAsync(() => thumbnail.PixelWidth > 0);
                 Assert(thumbnail.PixelWidth == ImageService.ThumbnailMaxEdge && thumbnail.PixelHeight == 576, "高清缩略图分辨率或比例错误。");
                 var dialog = createDetailDialog(image);
                 var operation = dialog.ShowAsync();
@@ -436,13 +448,13 @@ internal static class IntegrationScenario
             {
                 await LockClipboardAsync("temporary clipboard lock fixture", 270);
                 await WaitAsync(() => vm.Records.Count == 3);
-                await vm.DeleteAsync(vm.Records.Single(r => r.Record.Text == "temporary clipboard lock fixture"));
+                await vm.DeleteAsync(vm.Records.Single(r => r.Preview == "temporary clipboard lock fixture"));
                 await LockClipboardAsync("persistent clipboard lock fixture", 1000);
                 await Task.Delay(100);
                 Assert(vm.Records.Count == 2, "持续占用应在有限重试后跳过。");
                 await SetTextAsync("after clipboard lock fixture");
                 await WaitAsync(() => vm.Records.Count == 3);
-                await vm.DeleteAsync(vm.Records.Single(r => r.Record.Text == "after clipboard lock fixture"));
+                await vm.DeleteAsync(vm.Records.Single(r => r.Preview == "after clipboard lock fixture"));
             });
             await SetTextAsync("一个更轻松的复制空间。\nClipFlow 使用 WinUI 3 原生控件，将文字与图片保存在本机。");
             await WaitAsync(() => vm.Records.Count == 3);
@@ -452,7 +464,7 @@ internal static class IntegrationScenario
                 ((InfoBar)root.FindName("Feedback")).IsOpen = false;
                 foreach (var mode in new[] { ThemeMode.Light, ThemeMode.Dark, ThemeMode.System })
                 {
-                    await vm.UpdateSettingsAsync(vm.Settings with { Theme = mode });
+                    await vm.UpdateSettingsAsync(settings => settings with { Theme = mode });
                     await Task.Delay(250);
                     await RenderAsync(root, Path.Combine(rootPath, $"recent-{mode}.png"));
                 }
@@ -462,10 +474,10 @@ internal static class IntegrationScenario
                 await RenderAsync(root, Path.Combine(rootPath, "settings-narrow.png"));
                 navigate("recent"); await Task.Delay(250);
                 await RenderAsync(root, Path.Combine(rootPath, "recent-narrow.png"));
-                await vm.UpdateSettingsAsync(vm.Settings with { RecordingEnabled = false });
+                await vm.UpdateSettingsAsync(settings => settings with { RecordingEnabled = false });
                 await Task.Delay(250);
                 await RenderAsync(root, Path.Combine(rootPath, "recent-paused-narrow.png"));
-                await vm.UpdateSettingsAsync(vm.Settings with { RecordingEnabled = true });
+                await vm.UpdateSettingsAsync(settings => settings with { RecordingEnabled = true });
                 resize(1100,760);
                 await WaitAsync(() => ((NavigationView)root.FindName("Navigation")).IsPaneOpen
                     && ((FrameworkElement)root.FindName("PaneFooterText")).Visibility == Visibility.Visible);
@@ -479,7 +491,7 @@ internal static class IntegrationScenario
             });
             await CheckAsync("restart storage", async () =>
             {
-                var second = new HistoryStore(rootPath); await second.InitializeAsync();
+                using var second = new HistoryStore(rootPath); await second.InitializeAsync();
                 var items = await second.LoadAsync();
                 Assert(items.Count == 2 && items.Any(i => i.IsFavorite), "重启后记录或收藏丢失。");
             });
@@ -501,7 +513,7 @@ internal static class IntegrationScenario
             await SetTextAsync("重启后保留的收藏记录");
             await WaitAsync(() => vm.Records.Count == 1);
             await vm.FavoriteAsync(vm.Records[0]);
-            await vm.UpdateSettingsAsync(new AppSettings(ThemeMode.Dark, false, 50));
+            await vm.UpdateSettingsAsync(_ => new AppSettings(ThemeMode.Dark, false, 50));
             report.Add("SUCCESS");
         }
         catch (Exception ex) { report.Add("FAIL: " + ex); }
@@ -512,7 +524,7 @@ internal static class IntegrationScenario
         var report = new List<string>();
         try
         {
-            if (!vm.IsReady || vm.Records.Count != 1 || vm.Records[0].Record.Text != "重启后保留的收藏记录" || !vm.Records[0].Record.IsFavorite)
+            if (!vm.IsReady || vm.Records.Count != 1 || vm.Records[0].Preview != "重启后保留的收藏记录" || !vm.Records[0].Record.IsFavorite)
                 throw new InvalidOperationException("应用重启后记录或收藏未恢复。");
             if (vm.Settings != new AppSettings(ThemeMode.Dark, false, 50)) throw new InvalidOperationException("应用重启后设置未恢复。");
             navigate("favorites");

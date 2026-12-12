@@ -79,11 +79,14 @@ internal static class StartupScenario
             var marker = "ClipFlow silent startup fixture " + Guid.NewGuid();
             var package = new DataPackage(); package.SetText(marker);
             await ClipboardFixture.WriteAsync(package);
-            await WaitAsync(() => vm.Records.Any(r => r.Record.Text == marker));
+            await WaitAsync(() => vm.Records.Any(r => r.Preview == marker));
+            var captured = vm.Records.Single(r => r.Preview == marker);
+            Assert(captured.Record.Text is null && (await vm.Store.FindAsync(captured.Id))?.Text == marker,
+                "后台采集记录未以轻量预览呈现或未持久化完整正文。");
             Assert(!IsWindowVisible(hwnd), "后台采集弹出了窗口。");
             report.Add("PASS: real clipboard text is persisted while the never-shown main window remains hidden");
             window.RestoreWindow(); await WaitAsync(() => IsWindowVisible(hwnd));
-            Assert(vm.Records.Any(r => r.Record.Text == marker), "首次打开窗口没有显示后台记录。");
+            Assert(vm.Records.Any(r => r.Id == captured.Id && r.Preview == marker), "首次打开窗口没有显示后台记录。");
             await Task.Delay(200);
             var supported = Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported();
             Assert(themes.MicaEnabledForTest == supported && (!supported || themes.CustomConfiguredForTest), "静默启动后的首次激活丢失可调云母状态。");

@@ -34,10 +34,10 @@ internal static class QuickFeaturesScenario
             var image = await vm.Store.SaveAsync(new CapturedContent(ContentKind.Image, null, ContentIdentity.ImageHash(png, 1, 1), Width: 1, Height: 1, ImagePng: png, ThumbnailPng: png), 500);
             var textRecord = (await vm.Store.LoadAsync()).Single(record => record.Text == text);
             await vm.Store.SetFavoriteAsync(textRecord.Id, true);
-            await vm.UpdateSettingsAsync(vm.Settings);
+            await vm.UpdateSettingsAsync(settings => settings);
             navigate("recent"); vm.Search = "needle";
             await Task.Delay(300); root.UpdateLayout();
-            var item = vm.Records.Single(record => record.Record.Text == text);
+            var item = vm.Records.Single(record => record.Id == textRecord.Id);
             Check(vm.Records.Count == 2 && vm.Records.All(record => record.Preview.Contains("NEEDLE")), "search previews include matches beyond the first 512 characters");
             var cards = Find<RecordCard>(root).Where(card => card.DataContext is RecordViewModel record && vm.Records.Contains(record)).ToList();
             Check(cards.Count >= 2 && cards.All(card => ((TextBlock)card.FindName("PreviewText")).TextHighlighters.Single().Ranges.Count == 2), "all case-insensitive keyword occurrences are highlighted");
@@ -51,19 +51,33 @@ internal static class QuickFeaturesScenario
             await vm.CopyAsync(imageItem);
             Check(imageItem.IsCopied && await ClipboardFixture.ReadAsync(view => Task.FromResult(view.Contains(StandardDataFormats.Bitmap))),
                 "image copy uses the same successful feedback");
+            using (var writer = new ClipboardService(main.DispatcherQueue, (_, _, _) => Task.CompletedTask))
+            {
+                var result = await writer.CopyAsync(image, vm.Store);
+                Check(result.Copied && !result.ClipboardChanged && result.SequenceNumber == ClipboardPrivacy.GetClipboardSequenceNumber(),
+                    "image copy retains its exact ownership marker after Flush");
+                var replacement = new DataPackage();
+                replacement.SetText("replacement");
+                await ClipboardFixture.WriteAsync(replacement, allowed: false);
+                var outcome = await PasteTarget.PasteCoreAsync(() => true, result.SequenceNumber!.Value,
+                    ClipboardPrivacy.GetClipboardSequenceNumber, () => false, () => true, () => true,
+                    () => PasteTarget.FocusStatus.Ready, () => throw new InvalidOperationException("Unexpected paste"));
+                Check(outcome == PasteOutcome.ClipboardChanged, "a real clipboard replacement cancels auto-paste");
+            }
             var missingRecord = await vm.Store.SaveAsync(new CapturedContent(ContentKind.Image, null,
                 ContentIdentity.ImageHash(png, 2, 1), Width: 2, Height: 1, ImagePng: png, ThumbnailPng: png), 500);
             File.Delete(vm.Store.ResolveFile(missingRecord.ImagePath!));
             var missing = new RecordViewModel(missingRecord, vm);
             var failed = false;
             try { await vm.CopyAsync(missing); }
-            catch (Exception ex) when (ex is FileNotFoundException || ex.HResult == unchecked((int)0x80070002)) { failed = true; }
+            catch (InvalidDataException ex) when (ex.Message == LocalizedStrings.L("ImageUnavailable") && ex.InnerException is not null) { failed = true; }
             Check(failed && !missing.IsCopied, "copying a saved record whose image file is missing leaves success feedback off");
             await vm.DeleteAsync(missing);
             vm.Search = ""; await Task.Delay(100);
             Check(Find<RecordCard>(root).All(card => ((TextBlock)card.FindName("PreviewText")).TextHighlighters.Count == 0), "clearing the search removes highlights from recycled cards");
             await vm.ChangeShortcutAsync(7, 0x79); // Ctrl + Alt + Shift + F10, never take the user's Alt+V.
-            var saved = await new HistoryStore(vm.Store.RootPath).InitializeAndLoadAsync();
+            using var settingsReader = new HistoryStore(vm.Store.RootPath);
+            var saved = await settingsReader.InitializeAndLoadAsync();
             Check(saved.HotkeyModifiers == 7 && saved.HotkeyKey == 0x79, "custom shortcut survives storage reload");
             Check(competitor.Register(7, 0x78), "isolated conflicting shortcut registered");
             var rejected = false;
@@ -193,7 +207,7 @@ internal static class QuickFeaturesScenario
         try
         {
             await CheckCaptureEditsAsync(vm, Check);
-            await vm.UpdateSettingsAsync(vm.Settings with { RecordingEnabled = false });
+            await vm.UpdateSettingsAsync(settings => settings with { RecordingEnabled = false });
             var older = new string('文', 3000) + " needle past the preview";
             var olderRecord = await vm.Store.SaveAsync(new CapturedContent(ContentKind.Text, older, ContentIdentity.TextHash(older)), 500);
             for (var i = 0; i < 83; i++)
@@ -207,7 +221,7 @@ internal static class QuickFeaturesScenario
             var list = (ListView)root.FindName("RecordsList");
             Check(quick.IsOpen && list.Items.Count == HistoryPage.Size && list.Items.Cast<RecordViewModel>().All(item => item.Record.Text is null),
                 "first open shows only a page of lightweight previews");
-            await vm.UpdateSettingsAsync(vm.Settings);
+            await vm.UpdateSettingsAsync(settings => settings);
             var previewItem = (RecordViewModel)list.Items[0];
             var mainItem = vm.Records.Single(item => item.Id == previewItem.Id);
             await vm.FavoriteAsync(previewItem);
@@ -281,7 +295,7 @@ internal static class QuickFeaturesScenario
         try
         {
             await encodingStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            await vm.UpdateSettingsAsync(vm.Settings with { Theme = ThemeMode.Light, Backdrop = BackdropLevel.Solid, FavoriteSort = FavoriteSortMode.Content });
+            await vm.UpdateSettingsAsync(settings => settings with { Theme = ThemeMode.Light, Backdrop = BackdropLevel.Solid, FavoriteSort = FavoriteSortMode.Content });
             check(vm.CaptureGeneration == startingGeneration, "changing appearance and sort leaves an in-flight capture valid");
         }
         finally { resumeEncoding.TrySetResult(); }

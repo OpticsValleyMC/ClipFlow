@@ -10,6 +10,11 @@ internal sealed record ClipboardCapture(CapturedContent Content, Func<Cancellati
 public sealed class ImageService
 {
     public const int ThumbnailMaxEdge = 1024;
+    public const ulong MaxFileBytes = 896UL * 1024 * 1024;
+    public const ulong MaxPixels = 210_000_000;
+    internal static bool ValidDimensions(uint width, uint height) =>
+        width > 0 && height > 0 && (ulong)width * height <= MaxPixels;
+
     public async Task<CapturedContent> DecodeAsync(IRandomAccessStream stream, CancellationToken cancellationToken)
     {
         var capture = await Task.Run(() => PrepareAsync(stream, cancellationToken), cancellationToken);
@@ -18,19 +23,21 @@ public sealed class ImageService
 
     internal async Task<ClipboardCapture> PrepareAsync(IRandomAccessStream stream, CancellationToken cancellationToken)
     {
-        if (stream.Size > 64 * 1024 * 1024) throw new InvalidDataException(L("ImageTooLarge"));
+        if (stream.Size > MaxFileBytes) throw new InvalidDataException(L("ImageTooLarge"));
         var decoder = await BitmapDecoder.CreateAsync(stream).AsTask(cancellationToken);
-        var width = decoder.PixelWidth;
-        var height = decoder.PixelHeight;
-        if (width == 0 || height == 0 || (ulong)width * height > 16_000_000) throw new InvalidDataException(L("ImageTooManyPixels"));
+        var width = decoder.OrientedPixelWidth;
+        var height = decoder.OrientedPixelHeight;
+        if (!ValidDimensions(width, height)) throw new InvalidDataException(L("ImageTooManyPixels"));
         var data = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
-            new BitmapTransform(), ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.ColorManageToSRgb).AsTask(cancellationToken);
+            new BitmapTransform(), ExifOrientationMode.RespectExifOrientation, ColorManagementMode.ColorManageToSRgb).AsTask(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         var pixels = data.DetachPixelData();
         var hash = ContentIdentity.ImageHash(pixels, (int)width, (int)height);
         var content = new CapturedContent(ContentKind.Image, null, hash, Width: (int)width, Height: (int)height);
         return new ClipboardCapture(content, async token =>
         {
             var original = await EncodeAsync(pixels, width, height, false, token);
+            if ((ulong)original.Length > MaxFileBytes) throw new InvalidDataException(L("ImageTooLarge"));
             var thumbnail = await EncodeAsync(pixels, width, height, true, token);
             return content with { ImagePng = original, ThumbnailPng = thumbnail };
         });
@@ -48,11 +55,10 @@ public sealed class ImageService
             encoder.BitmapTransform.InterpolationMode = BitmapInterpolationMode.Fant;
         }
         await encoder.FlushAsync().AsTask(token);
+        if (stream.Size > MaxFileBytes) throw new InvalidDataException(L("ImageTooLarge"));
         stream.Seek(0);
-        using var reader = new DataReader(stream.GetInputStreamAt(0));
-        await reader.LoadAsync((uint)stream.Size).AsTask(token);
         var bytes = new byte[(int)stream.Size];
-        reader.ReadBytes(bytes);
+        await stream.AsStreamForRead().ReadExactlyAsync(bytes, token);
         return bytes;
     }
 }

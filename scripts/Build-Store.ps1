@@ -1,7 +1,8 @@
 param(
     [ValidateSet('x64')]
     [string]$Platform = 'x64',
-    [string]$MSBuildPath
+    [string]$MSBuildPath,
+    [string]$ExpectedVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,7 +47,9 @@ $storeVisual = $storeManifest.GetElementsByTagName(
 $storeVisual.SetAttribute('DisplayName', $storeIdentity.DisplayName)
 $storeManifest.Save($storeManifestPath)
 
-& (Join-Path $PSScriptRoot 'Test-ReleaseReadiness.ps1') -ManifestPath $storeManifestPath
+$readinessArgs = @{ ManifestPath = $storeManifestPath }
+if ($ExpectedVersion) { $readinessArgs.ExpectedVersion = $ExpectedVersion }
+& (Join-Path $PSScriptRoot 'Test-ReleaseReadiness.ps1') @readinessArgs
 
 $buildPath = Join-Path $packagePath 'build'
 $packageOutput = Join-Path $packagePath 'packages'
@@ -108,7 +111,9 @@ if ($uploads.Count -ne 1) {
     throw 'Expected exactly one fresh .msixupload; do not upload a portable publish folder.'
 }
 
-& (Join-Path $PSScriptRoot 'Test-StorePackage.ps1') -UploadPath $uploads[0].FullName
+$packageArgs = @{ UploadPath = $uploads[0].FullName }
+if ($ExpectedVersion) { $packageArgs.ExpectedVersion = $ExpectedVersion }
+& (Join-Path $PSScriptRoot 'Test-StorePackage.ps1') @packageArgs
 
 Write-Output "Store upload file: $($uploads[0].FullName)"
 Write-Output 'Package structure verified. Partner Center validation and Windows App Certification Kit still require the actual submission/install environment.'

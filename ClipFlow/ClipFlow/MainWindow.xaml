@@ -24,13 +24,13 @@
                 </Style>
             </StackPanel.Resources>
             <Button x:Name="CaptionMinimize" Style="{StaticResource CaptionButtonStyle}" Click="CaptionMinimize_Click" AutomationProperties.Name="{Binding Value, Source={StaticResource L_MinimizeWindow}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_Minimize}}">
-                <FontIcon Glyph="&#xE921;" FontFamily="Segoe MDL2 Assets" FontSize="10"/>
+                <FontIcon Glyph="&#xE921;" FontSize="10"/>
             </Button>
             <Button x:Name="CaptionMaximize" Style="{StaticResource CaptionButtonStyle}" Click="CaptionMaximize_Click" AutomationProperties.Name="{Binding Value, Source={StaticResource L_MaximizeWindow}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_Maximize}}">
-                <FontIcon x:Name="CaptionMaximizeGlyph" Glyph="&#xE922;" FontFamily="Segoe MDL2 Assets" FontSize="10"/>
+                <FontIcon x:Name="CaptionMaximizeGlyph" Glyph="&#xE922;" FontSize="10"/>
             </Button>
             <Button x:Name="CaptionClose" Style="{StaticResource CaptionButtonStyle}" Click="CaptionClose_Click" AutomationProperties.Name="{Binding Value, Source={StaticResource L_CloseToTray}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_CloseWindow}}">
-                <FontIcon Glyph="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="10"/>
+                <FontIcon Glyph="&#xE8BB;" FontSize="10"/>
             </Button>
         </StackPanel>
         <NavigationView x:Name="Navigation" Grid.Row="1" PaneDisplayMode="Auto" OpenPaneLength="236" Background="Transparent"

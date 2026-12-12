@@ -44,11 +44,11 @@
                                 </Button.Resources>
                                 <StackPanel Spacing="6">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="{Binding TypeGlyph}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <FontIcon Glyph="{Binding TypeGlyph}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                         <TextBlock Text="{Binding KindLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                     </StackPanel>
-                                    <TextBlock Text="{Binding Preview}" local:SearchHighlight.Query="{Binding SearchQuery}" MaxLines="3" FontSize="14" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Visibility="{Binding TextVisibility}"/>
-                                    <StackPanel Visibility="{Binding ImageVisibility}" Spacing="6"><Image Source="{Binding Thumbnail}" Height="90" Stretch="Uniform" HorizontalAlignment="Left" Visibility="{Binding ImagePreviewVisibility}"/><TextBlock Text="{Binding Value, Source={StaticResource L_ImageLoadFailed}}" Visibility="{Binding ImageFailureVisibility}"/></StackPanel>
+                                    <TextBlock Text="{Binding Preview}" local:SearchHighlight.MatchBackground="{ThemeResource AccentButtonBackground}" local:SearchHighlight.MatchForeground="{ThemeResource AccentButtonForeground}" local:SearchHighlight.Query="{Binding SearchQuery}" MaxLines="3" FontSize="14" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Visibility="{Binding TextVisibility}"/>
+                                    <StackPanel Visibility="{Binding ImageVisibility}" Spacing="6"><Image local:ThumbnailViewport.Enabled="True" Source="{Binding Thumbnail}" Height="90" Stretch="Uniform" HorizontalAlignment="Left" Visibility="{Binding ImagePreviewVisibility}"/><TextBlock Text="{Binding Value, Source={StaticResource L_ImageLoadFailed}}" Visibility="{Binding ImageFailureVisibility}"/></StackPanel>
                                 </StackPanel>
                             </Button>
                             <Button Grid.Column="1" Width="30" Height="30" Padding="0" Margin="2,3,3,0" VerticalAlignment="Top" Background="Transparent" BorderThickness="0" AutomationProperties.Name="{Binding Value, Source={StaticResource L_MoreItemActions}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_MoreActions}}">

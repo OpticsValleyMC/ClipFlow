@@ -20,18 +20,21 @@ internal sealed class PortableStartupRegistration(string executablePath, string 
         {
             using var run = Registry.CurrentUser.OpenSubKey(runKey);
             var command = run?.GetValue(ValueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
-            if (command is null || command.Length <= CommandSuffix.Length + 1
-                || !command.StartsWith('"') || !command.EndsWith(CommandSuffix, StringComparison.Ordinal)
-                || !File.Exists(command[1..^CommandSuffix.Length])) return StartupTaskState.Disabled;
+            if (!MatchesExecutable(command)) return StartupTaskState.Disabled;
 
-            // Keep Windows' Startup Apps decision intact. Only read known disabled states.
+            // Windows owns this value. Never change its approval flags.
             using var approval = Registry.CurrentUser.OpenSubKey(approvalKey);
-            if (approval?.GetValue(ValueName) is byte[] { Length: >= 4 } state
-                && BitConverter.ToUInt32(state) is 3 or 7) return StartupTaskState.DisabledByUser;
+            if (approval?.GetValue(ValueName) is byte[] { Length: > 0 } state
+                && (state[0] & 1) != 0) return StartupTaskState.DisabledByUser;
 
             return StartupTaskState.Enabled;
         }
     }
+
+    private bool MatchesExecutable(string? command) =>
+        command is not null && command.Equals(_command, StringComparison.OrdinalIgnoreCase)
+        && command.EndsWith(CommandSuffix, StringComparison.Ordinal)
+        && File.Exists(command[1..^CommandSuffix.Length]);
 
     public Task<StartupTaskState> EnableAsync()
     {
@@ -44,6 +47,7 @@ internal sealed class PortableStartupRegistration(string executablePath, string 
     public void Disable()
     {
         using var run = Registry.CurrentUser.OpenSubKey(runKey, writable: true);
-        run?.DeleteValue(ValueName, throwOnMissingValue: false);
+        if (run is not null && MatchesExecutable(run.GetValue(ValueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string))
+            run.DeleteValue(ValueName, throwOnMissingValue: false);
     }
 }

@@ -18,6 +18,12 @@ jobs:
       - name: Core tests
         shell: pwsh
         run: ./scripts/Test.ps1
+      - name: WinUI preview and lifecycle checks
+        shell: pwsh
+        run: ./scripts/Test-PreviewControls.ps1
       - name: WinUI x64 build
         shell: pwsh
         run: ./scripts/Build.ps1 -Configuration Release -OutputDirectory artifacts/ci-release
+      - name: Check Release branding and bundled licenses
+        shell: pwsh
+        run: ./scripts/Test-BrandAssets.ps1 -Executable artifacts/ci-release/ClipFlow.exe

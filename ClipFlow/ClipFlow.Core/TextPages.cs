@@ -34,14 +34,22 @@ public sealed class TextPages
         return text[..limit] + "…";
     }
 
-    public static string PreviewAround(string text, int match)
+    public static string PreviewAround(string text, int match) => match <= 80 ? Preview(text) : PreviewAround(text.AsSpan(), match);
+
+    internal static string PreviewAround(ReadOnlySpan<char> text, int match)
     {
-        if (match <= 80) return Preview(text);
+        if (match <= 80)
+        {
+            const int limit = 512;
+            if (text.Length <= limit) return text.ToString();
+            var end = char.IsSurrogatePair(text[limit - 1], text[limit]) ? limit - 1 : limit;
+            return string.Concat(text[..end], "…");
+        }
 
         var start = match - 80;
         if (char.IsLowSurrogate(text[start])) start--;
         var length = Math.Min(512, text.Length - start);
         if (char.IsHighSurrogate(text[start + length - 1])) length--;
-        return (start > 0 ? "…" : "") + text.Substring(start, length) + (start + length < text.Length ? "…" : "");
+        return string.Concat(start > 0 ? "…" : "", text.Slice(start, length), start + length < text.Length ? "…" : "");
     }
 }

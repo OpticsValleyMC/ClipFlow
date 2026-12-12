@@ -2,7 +2,7 @@
 
 本文供发布维护者查阅，介绍商店包身份、构建命令和提交前的检查。
 
-维护者为 OpticsValley，本文对应应用版本 1.3.0.0。正式包面向 Windows 10 / 11 x64，最低版本为 10.0.19041.0。
+维护者为 OpticsValley，本文对应应用版本 1.3.1.0。正式包面向 Windows 10 / 11 x64，最低版本为 10.0.19041.0。
 
 ## 身份与清单
 
@@ -14,7 +14,7 @@
 | Package/Identity/Publisher | `StoreIdentity.json` 中的 `Publisher` |
 | Package/Properties/PublisherDisplayName | `OpticsValley` |
 | DisplayName | `ClipFlow - 剪贴板工具`（与 Partner Center 保留名称一致） |
-| Version | `1.3.0.0` |
+| Version | `1.3.1.0` |
 | TargetDeviceFamily | `Windows.Desktop` |
 | MinVersion | `10.0.19041.0` |
 | MaxVersionTested | `10.0.22621.0`（与目标框架一致，打包工具生成值） |
@@ -51,6 +51,8 @@ English: ClipFlow uses runFullTrust for standard-user desktop clipboard access, 
 
 每次构建使用新的 `artifacts/store-*` 目录，避免误用旧包。脚本会核对真实包的身份、版本、入口、运行时、图标、权限及 MakeAppx 解包验证，并输出 SHA-256 与验收报告。结构检查不等于商店认证通过。
 
+本地构建 MSIX 默认关闭签名。需要签名后侧载时，在构建机器的证书存储中准备带私钥且与包清单 `Publisher` 匹配的证书，并给 MSBuild 传入 `/p:AppxPackageSigningEnabled=true` 和 `/p:PackageCertificateThumbprint=<本机证书指纹>`。
+
 ## 提交前需在账号中完成
 
 1. 确认 Partner Center 当前产品身份与上述值完全一致，应用名称已保留，开发者账号验证完成。
@@ -62,5 +64,19 @@ English: ClipFlow uses runFullTrust for standard-user desktop clipboard access, 
 参考：[MSIX 上传包与签名](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/ci-for-winui3)、[应用权限](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)、[包要求](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/app-package-requirements)、[产品身份](https://learn.microsoft.com/en-us/windows/apps/publish/product-management-and-services)。
 
 ## GitHub 发布
+
+在空输出目录生成自包含便携版，并明确指定要检查的可执行文件。下面的命令从项目读取版本号，保留三个语言资源和完整的许可目录。
+
+```powershell
+[xml]$props = Get-Content -LiteralPath ClipFlow/Directory.Build.props
+$version = $props.Project.PropertyGroup.Version
+$out = "artifacts/portable-$([guid]::NewGuid().ToString('N'))"
+dotnet publish ClipFlow/ClipFlow/ClipFlow.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -p:WindowsPackageType=None -p:DebugType=None -p:DebugSymbols=false -o "$out/app"
+if ($LASTEXITCODE) { throw '便携版生成失败' }
+./scripts/Test-BrandAssets.ps1 -Executable "$out/app/ClipFlow.exe"
+[IO.Compression.ZipFile]::CreateFromDirectory("$out/app", "$out/ClipFlow-$version-win-x64-portable.zip")
+```
+
+只发布便携 ZIP 或检查过的源码。商店上传包、符号、构建日志、个人商店配置、证书和测试数据留在本地。默认品牌检查从标准 x64 Release 与 CI 输出中选择最近生成的程序。自定义输出时请传入 `-Executable`。
 
 发布源码前可用 `./scripts/Export-Source.ps1` 生成 ZIP，并检查 `artifacts/source-export-*/source-files.txt`。源码归档包含文档、测试、脚本和品牌资源。发布页面所用的截图应采用合成测试数据，并在发布前核对内容。

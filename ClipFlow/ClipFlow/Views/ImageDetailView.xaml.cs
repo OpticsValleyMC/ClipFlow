@@ -1,4 +1,5 @@
 using ClipFlow.Core;
+using ClipFlow.Services;
 using ClipFlow.ViewModels;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -8,9 +9,10 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
-using Windows.Storage;
+using Windows.Storage.Streams;
 using Windows.System;
 using static ClipFlow.Core.LocalizedStrings;
+using static ClipFlow.Services.AsyncRead;
 
 namespace ClipFlow.Views;
 
@@ -21,9 +23,9 @@ public sealed partial class ImageDetailView : UserControl
     private readonly Func<Task> _copy;
     private readonly Func<Task> _save;
     private readonly bool _standalone;
-    private readonly InputSystemCursor _handCursor = InputSystemCursor.Create(InputSystemCursorShape.Hand);
-    private readonly InputSystemCursor _dragCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeAll);
-    private bool _started, _fit = true, _pointerOver;
+    private InputSystemCursor? _handCursor, _dragCursor;
+    private CancellationTokenSource? _load;
+    private bool _fit = true, _pointerOver;
     private double _imageWidth, _imageHeight, _scale = 1;
     private Point _origin, _dragStart, _dragOrigin;
     private uint? _dragPointer;
@@ -60,13 +62,21 @@ public sealed partial class ImageDetailView : UserControl
         {
             ViewerLayout.RowSpacing = 0;
             PreviewHeading.Visibility = PreviewToolbar.Visibility = Visibility.Collapsed;
-            Background = (Brush)Application.Current.Resources["ApplicationPageBackgroundThemeBrush"];
+        }
+        else ClearValue(BackgroundProperty);
+        if (item.Record.Width > 0 && item.Record.Height > 0)
+        {
+            PixelLabel.Text = L("ImagePixelSize", item.Record.Width, item.Record.Height);
+            PixelLabel.Visibility = Visibility.Visible;
         }
         Loaded += (_, _) =>
         {
-            if (_started) return;
-            _started = true;
-            if (bitmap is null) LoadTask = LoadAsync();
+            if (_load is not null) return;
+            _load = new CancellationTokenSource();
+            Failure.Visibility = Visibility.Collapsed;
+            PreviewSurface.Visibility = LoadingRing.Visibility = Visibility.Visible;
+            LoadingRing.IsActive = true;
+            if (bitmap is null) LoadTask = LoadAsync(_load.Token);
             else { ShowBitmap(bitmap); HideLoading(); }
         };
         PreviewSurface.PointerWheelChanged += Preview_Wheel;
@@ -78,7 +88,26 @@ public sealed partial class ImageDetailView : UserControl
         PreviewSurface.PointerEntered += (_, _) => { _pointerOver = true; UpdateCursor(); };
         PreviewSurface.PointerExited += (_, _) => { _pointerOver = false; UpdateCursor(); };
         PreviewSurface.AddHandler(UIElement.DoubleTappedEvent, new DoubleTappedEventHandler((_, e) => { Fit(); e.Handled = true; }), true);
-        Unloaded += (_, _) => { EndDrag(); OriginalImage.Source = null; };
+        // ContentDialog can reparent a still-loaded viewer and deliver stale Unloaded events.
+        Unloaded += (_, _) => { if (!IsLoaded) ReleaseImage(); };
+    }
+
+    internal void ReleaseImage()
+    {
+        _load?.Cancel();
+        _load?.Dispose();
+        _load = null;
+        _pointerOver = false;
+        EndDrag();
+        ProtectedCursor = null;
+        _handCursor?.Dispose();
+        _dragCursor?.Dispose();
+        _handCursor = _dragCursor = null;
+        OriginalImage.Source = null;
+        _imageWidth = _imageHeight = 0;
+        _fit = true;
+        HideLoading();
+        ZoomControls.IsEnabled = CopyButton.IsEnabled = SaveButton.IsEnabled = OpenWindowButton.IsEnabled = false;
     }
 
     private void Preview_SizeChanged(object sender, SizeChangedEventArgs e) => ResizeViewport(e.NewSize.Width, e.NewSize.Height);
@@ -169,8 +198,13 @@ public sealed partial class ImageDetailView : UserControl
         UpdateCursor();
     }
 
-    private void UpdateCursor() =>
-        ProtectedCursor = _dragPointer is not null && _dragMoved ? _dragCursor : _pointerOver && CanPan ? _handCursor : null;
+    private void UpdateCursor()
+    {
+        if (_load is null) return;
+        ProtectedCursor = _dragPointer is not null && _dragMoved
+            ? _dragCursor ??= InputSystemCursor.Create(InputSystemCursorShape.SizeAll)
+            : _pointerOver && CanPan ? _handCursor ??= InputSystemCursor.Create(InputSystemCursorShape.Hand) : null;
+    }
 
     private void Preview_ManipulationDelta(object sender, ManipulationDeltaRoutedEventArgs e)
     {
@@ -189,36 +223,65 @@ public sealed partial class ImageDetailView : UserControl
         e.Handled = true;
     }
 
-    private async Task LoadAsync()
+    private static Task<IRandomAccessStream> OpenImageAsync(string path, CancellationToken token) => Task.Run(() =>
     {
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+            bufferSize: 65536, useAsync: true);
         try
         {
-            var file = await StorageFile.GetFileFromPathAsync(_path);
-            using var stream = await file.OpenReadAsync();
-            if (stream.Size > 64 * 1024 * 1024) throw new InvalidDataException(L("ImageReadLimit"));
-            var decoder = await BitmapDecoder.CreateAsync(stream);
-            if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0 || (ulong)decoder.PixelWidth * decoder.PixelHeight > 16_000_000)
-                throw new InvalidDataException(L("InvalidImageDimensions"));
+            if ((ulong)file.Length > ImageService.MaxFileBytes) throw new InvalidDataException(L("ImageReadLimit"));
+            return file.AsRandomAccessStream();
+        }
+        catch { file.Dispose(); throw; }
+    }, token);
+
+    private async Task LoadAsync(CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            // Inspect and decode the same handle. Avoid copying the entire PNG into two memory streams.
+            using var stream = await AwaitReadAsync(OpenImageAsync(_path, timeout.Token), timeout.Token);
+            var decoder = await BitmapDecoder.CreateAsync(stream).AsTask(timeout.Token);
+            var width = decoder.PixelWidth;
+            var height = decoder.PixelHeight;
+            if (!ImageService.ValidDimensions(width, height)) throw new InvalidDataException(L("InvalidImageDimensions"));
             stream.Seek(0);
             var bitmap = new BitmapImage();
-            await bitmap.SetSourceAsync(stream);
-            if (!IsLoaded) return;
-            ShowBitmap(bitmap);
+            const int edge = 6144;
+            if (Math.Max(width, height) > edge)
+            {
+                if (width >= height) bitmap.DecodePixelWidth = edge;
+                else bitmap.DecodePixelHeight = edge;
+            }
+            await bitmap.SetSourceAsync(stream).AsTask(timeout.Token).WaitAsync(timeout.Token);
+            if (token.IsCancellationRequested || !IsLoaded) return;
+            if (bitmap.PixelWidth <= 0 || bitmap.PixelHeight <= 0)
+                throw new InvalidDataException(L("ImageUnavailable"));
+            ShowBitmap(bitmap, (int)width, (int)height);
         }
-        catch
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
         {
+            if (token.IsCancellationRequested || !IsLoaded) return;
+            Failure.Text = ex is InvalidDataException ? ex.Message : L("ImageUnavailable");
             Failure.Visibility = Visibility.Visible;
             PreviewSurface.Visibility = Visibility.Collapsed;
         }
-        finally { HideLoading(); }
+        finally { if (!token.IsCancellationRequested) HideLoading(); }
     }
 
-    private void ShowBitmap(BitmapImage bitmap)
+    private void ShowBitmap(BitmapImage bitmap, int? sourceWidth = null, int? sourceHeight = null)
     {
         var dpi = XamlRoot?.RasterizationScale ?? 1;
         _imageWidth = bitmap.PixelWidth / dpi;
         _imageHeight = bitmap.PixelHeight / dpi;
-        PixelLabel.Text = L("ImagePixelSize", bitmap.PixelWidth, bitmap.PixelHeight);
+        var labelWidth = sourceWidth is > 0 ? sourceWidth.Value : bitmap.PixelWidth;
+        var labelHeight = sourceHeight is > 0 ? sourceHeight.Value : bitmap.PixelHeight;
+        if (sourceWidth is > 0 && sourceHeight is > 0 || (bitmap.DecodePixelWidth == 0 && bitmap.DecodePixelHeight == 0) || PixelLabel.Visibility != Visibility.Visible)
+            PixelLabel.Text = L("ImagePixelSize", labelWidth, labelHeight);
+        PixelLabel.Visibility = Visibility.Visible;
         OriginalImage.Source = bitmap;
         ZoomControls.IsEnabled = CopyButton.IsEnabled = SaveButton.IsEnabled = OpenWindowButton.IsEnabled = true;
         ResizeViewport(PreviewSurface.ActualWidth, PreviewSurface.ActualHeight);
@@ -249,6 +312,7 @@ public sealed partial class ImageDetailView : UserControl
         SaveButton.IsEnabled = false;
         ActionStatus.Text = "";
         try { await _save(); }
+        catch (InvalidDataException ex) { ActionStatus.Text = ex.Message; }
         catch { ActionStatus.Text = L("SaveImageFailed"); }
         finally { SaveButton.IsEnabled = true; }
     }

@@ -16,7 +16,7 @@
                 <DataTemplate>
                     <Grid Padding="10,8" Margin="0,0,0,5" CornerRadius="6" ColumnSpacing="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="22"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="{Binding Glyph}" FontSize="18" VerticalAlignment="Top"/>
+                        <FontIcon Glyph="{Binding Glyph}" FontSize="18" VerticalAlignment="Top"/>
                         <StackPanel Grid.Column="1" Spacing="4">
                             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
                             <TextBlock Text="{Binding Path=Path}" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"
@@ -24,7 +24,7 @@
                             <TextBlock Text="{Binding Metadata}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                         </StackPanel>
                         <Button Grid.Column="2" Padding="6,3" FontSize="12" VerticalAlignment="Top"
-                            Visibility="{Binding FolderActionVisibility}" Click="MeasureFolder_Click"
+                            Visibility="{Binding FolderActionVisibility}" IsEnabled="{Binding CanMeasure}" Click="MeasureFolder_Click"
                             Content="{Binding Value, Source={StaticResource L_MeasureFolder}}"/>
                     </Grid>
                 </DataTemplate>

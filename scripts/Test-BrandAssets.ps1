@@ -1,10 +1,11 @@
 param(
-    [string]$Executable = 'artifacts/publish/win-x64/ClipFlow.exe'
+    [string]$Executable
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repoPath = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'ReleaseFiles.ps1')
 $assetPath = Join-Path $repoPath 'ClipFlow/ClipFlow/Assets'
 $report = [Collections.Generic.List[string]]::new()
 
@@ -18,7 +19,23 @@ function Assert-Brand([bool]$condition, [string]$message) {
 
 Add-Type -AssemblyName System.Drawing
 
+if (!$Executable) {
+    [xml]$project = Get-Content -LiteralPath (Join-Path $repoPath 'ClipFlow/ClipFlow/ClipFlow.csproj')
+    $framework = $project.Project.SelectSingleNode('PropertyGroup/TargetFramework').InnerText
+    $candidates = @(
+        "ClipFlow/ClipFlow/bin/x64/Release/$framework/win-x64/ClipFlow.exe"
+        'artifacts/ci-release/ClipFlow.exe'
+    )
+    $Executable = $candidates | ForEach-Object {
+        Get-Item -LiteralPath (Join-Path $repoPath $_) -ErrorAction SilentlyContinue
+    } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 -ExpandProperty FullName
+    if (!$Executable) {
+        throw 'Run ./scripts/Build.ps1 -Configuration Release first or supply -Executable.'
+    }
+}
+
 $exePath = if ([IO.Path]::IsPathRooted($Executable)) { $Executable } else { Join-Path $repoPath $Executable }
+Write-Output "Checking executable: $exePath"
 $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exePath)
 [xml]$props = Get-Content -LiteralPath (Join-Path $repoPath 'ClipFlow/Directory.Build.props')
 $expectedVersion=[string]$props.Project.PropertyGroup.FileVersion
@@ -133,6 +150,8 @@ try {
     $ico.Dispose()
 }
 
+Assert-ClipFlowReleaseFiles (Split-Path $exePath -Parent)
+$report.Add('PASS: Release assemblies and all bundled license texts match the source distribution')
 $report.Add('SUCCESS')
 $reportDirectory = Join-Path $repoPath ('artifacts/brand-check-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $reportDirectory | Out-Null

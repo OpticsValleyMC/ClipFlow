@@ -79,8 +79,8 @@
     <data name="FullTextHintFormat" xml:space="preserve"><value>View full text · {0:N0} characters</value></data>
     <data name="HistoryCleared" xml:space="preserve"><value>History and images cleared</value></data>
     <data name="HistoryLimit" xml:space="preserve"><value>History limit</value></data>
-    <data name="HistoryLimitHelp" xml:space="preserve"><value>10–10,000 items. The oldest items, including favorites, are deleted when the limit is reached.</value></data>
-    <data name="HistoryLimitInput" xml:space="preserve"><value>Maximum history item count</value></data>
+    <data name="HistoryLimitHelp" xml:space="preserve"><value>Keep 10–10,000 regular items. When over the limit, the oldest regular items are removed. Favorites and pinned items are kept.</value></data>
+    <data name="HistoryLimitInput" xml:space="preserve"><value>Maximum number of regular history items</value></data>
     <data name="HistoryList" xml:space="preserve"><value>Clipboard history</value></data>
     <data name="HistoryLoadFailed" xml:space="preserve"><value>Couldn't load history. Try again.</value></data>
     <data name="Image" xml:space="preserve"><value>Image</value></data>
@@ -92,8 +92,8 @@
     <data name="ImageReadLimit" xml:space="preserve"><value>The image exceeds the size limit.</value></data>
     <data name="ImageRequiresLocalCopy" xml:space="preserve"><value>A local copy of the image is required.</value></data>
     <data name="ImageThumbnail" xml:space="preserve"><value>Image thumbnail</value></data>
-    <data name="ImageTooLarge" xml:space="preserve"><value>Skipped an image larger than 64 MB.</value></data>
-    <data name="ImageTooManyPixels" xml:space="preserve"><value>Skipped an image larger than 16 million pixels.</value></data>
+    <data name="ImageTooLarge" xml:space="preserve"><value>Skipped an image larger than 896 MB.</value></data>
+    <data name="ImageTooManyPixels" xml:space="preserve"><value>Skipped an image larger than 210 million pixels.</value></data>
     <data name="ImageUnavailable" xml:space="preserve"><value>Couldn't load the image. The file may be missing or damaged.</value></data>
     <data name="InvalidHash" xml:space="preserve"><value>Invalid content hash.</value></data>
     <data name="InvalidImageDimensions" xml:space="preserve"><value>The image dimensions are invalid.</value></data>
@@ -117,6 +117,7 @@
     <data name="OldestFirst" xml:space="preserve"><value>Oldest copied first</value></data>
     <data name="OpenClipFlow" xml:space="preserve"><value>Open ClipFlow</value></data>
     <data name="OperationFailedStorage" xml:space="preserve"><value>The operation failed. Your database was kept. Check permissions and available storage, then try again.</value></data>
+    <data name="AppStartupFailed" xml:space="preserve"><value>ClipFlow could not start. Please reopen the app.</value></data>
     <data name="PanelShortcut" xml:space="preserve"><value>Clipboard panel shortcut</value></data>
     <data name="PanelShortcutHelp" xml:space="preserve"><value>Use this shortcut in any app to quickly find and copy clipboard items.</value></data>
     <data name="PasteItem" xml:space="preserve"><value>Paste this item</value></data>
@@ -220,9 +221,16 @@
     <data name="MeasuringFolder" xml:space="preserve"><value>Calculating size…</value></data>
     <data name="TrayRecording" xml:space="preserve"><value>Recording clipboard</value></data>
     <data name="TrayPaused" xml:space="preserve"><value>Recording paused</value></data>
+    <data name="TrayMenuDispatchFailed" xml:space="preserve"><value>Could not open the tray menu.</value></data>
     <data name="OpenImageWindow" xml:space="preserve"><value>Open in new window</value></data>
     <data name="PlainTextUnavailable" xml:space="preserve"><value>This record has no plain text to copy.</value></data>
     <data name="WebLink" xml:space="preserve"><value>Web link</value></data>
     <data name="OpenInBrowser" xml:space="preserve"><value>Open in browser</value></data>
     <data name="OpenWebLinkFailed" xml:space="preserve"><value>Couldn't open this link in the default browser.</value></data>
+    <data name="PauseNotSaved" xml:space="preserve"><value>Recording is paused for this session, but the setting couldn't be saved. Your previous setting will apply after restart.</value></data>
+    <data name="AutoPasteClipboardChanged" xml:space="preserve"><value>Clipboard changed. Automatic paste was canceled.</value></data>
+    <data name="SaveImageInsideStorage" xml:space="preserve"><value>Choose a folder outside ClipFlow's internal data directory.</value></data>
+    <data name="CorruptedMetadataNotice" xml:space="preserve"><value>Some items have damaged metadata and couldn't be fully loaded. Healthy items are available; delete or re-copy the damaged items.</value></data>
+    <data name="CorruptedFileRecord" xml:space="preserve"><value>This file item's metadata is damaged and can't be copied. Delete it or copy the files again from File Explorer.</value></data>
+    <data name="CorruptedFileHint" xml:space="preserve"><value>Damaged metadata · delete or re-copy</value></data>
 </root>

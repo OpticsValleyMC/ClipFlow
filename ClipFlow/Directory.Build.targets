@@ -1,0 +1,7 @@
+<Project>
+  <!-- Preserve local debugging while keeping source and package cache paths out of Release symbols. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(PathMap)' == ''">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/ClipFlow/</PathMap>
+    <PathMap Condition="'$(NuGetPackageRoot)' != ''">$(PathMap),$(NuGetPackageRoot)=/_/packages/</PathMap>
+  </PropertyGroup>
+</Project>

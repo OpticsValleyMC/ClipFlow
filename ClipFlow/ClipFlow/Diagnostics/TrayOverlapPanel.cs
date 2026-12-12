@@ -8,16 +8,30 @@ internal sealed class TrayOverlapPanel : IDisposable
 {
     private readonly IntPtr _window;
 
-    internal TrayOverlapPanel()
+    internal IntPtr Handle => _window;
+    internal TrayOverlapPanel(bool fixedPosition = false)
     {
         GetCursorPos(out var point);
-        _window = CreateWindowEx(0x08000088, "STATIC", "ClipFlow tray overlap fixture", 0x80000000,
+        if (fixedPosition) point = new Point { X = 420, Y = 420 };
+        _window = CreateWindowEx(fixedPosition ? 0x88u : 0x08000088u, fixedPosition ? "BUTTON" : "STATIC", "", 0x80000000,
             point.X - 320, point.Y - 320, 640, 640, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         if (_window == IntPtr.Zero) throw new InvalidOperationException("无法创建托盘遮挡验收窗口");
         ShowWindow(_window, 4); // SW_SHOWNOACTIVATE; leave focus available to the menu.
     }
 
+    // A synthetic WM_CONTEXTMENU does not carry Explorer's foreground grant.
+    // Put a real input event on the isolated blank panel, never on a desktop app.
+    internal async Task ActivateFixtureAsync()
+    {
+        await Task.Delay(100);
+        var point = new Point { X = 180, Y = 180 };
+        await NativePointer.ClickAsync(_window, point.X, point.Y, () => WindowFromPoint(point) == _window);
+        SetForegroundWindow(_window);
+    }
+
     public void Dispose() => DestroyWindow(_window);
+    [DllImport("user32")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32")] private static extern IntPtr WindowFromPoint(Point point);
 
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [DllImport("user32")] private static extern bool GetCursorPos(out Point point);

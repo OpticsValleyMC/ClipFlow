@@ -23,7 +23,8 @@ $buildArguments = @(
 )
 
 if ($OutputDirectory) {
-    $buildArguments += "-p:OutputPath=$([IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\','/'))/"
+    $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+    $buildArguments += "-p:OutputPath=$($OutputDirectory.TrimEnd('\','/'))/"
 }
 
 dotnet @buildArguments
@@ -39,8 +40,9 @@ if ($Run) {
         'win-' + $Platform
     }
 
-    $exePath = Join-Path $repoPath `
-        "ClipFlow\ClipFlow\bin\$Platform\$Configuration\net8.0-windows10.0.22621.0\$runtimeName\ClipFlow.exe"
+    [xml]$project = Get-Content -LiteralPath $projectPath
+    $framework = $project.Project.SelectSingleNode('PropertyGroup/TargetFramework').InnerText
+    $exePath = Join-Path $repoPath "ClipFlow/ClipFlow/bin/$Platform/$Configuration/$framework/$runtimeName/ClipFlow.exe"
 
     if ($OutputDirectory) {
         $exePath = Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) 'ClipFlow.exe'
