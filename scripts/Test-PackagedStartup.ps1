@@ -82,9 +82,11 @@ Invoke-ClipFlowDesktopTest -UsesClipboard -AllowClipboardOverwrite:$AllowClipboa
                 $fixture = Start-Acceptance $mode $root
                 if ($mode -eq 'startup-check') {
                     Wait-ClipFlowFixture $fixture 45000 "Native StartupTask acceptance (reports in $root)"
+                    Assert-ClipFlowNoFixtureErrors $root
                     Assert-ClipFlowTestReport (Join-Path $root 'startup-results.txt')
                 } else {
                     Wait-ClipFlowFixture $fixture 20000 "Background startup acceptance (reports in $root)"
+                    Assert-ClipFlowNoFixtureErrors $root
                     Assert-ClipFlowTestReport (Join-Path $root 'background-startup-results.txt')
                 }
             } catch {

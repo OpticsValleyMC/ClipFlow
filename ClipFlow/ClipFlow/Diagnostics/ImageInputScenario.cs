@@ -14,10 +14,17 @@ internal static class ImageInputScenario
         var surface = (Canvas)detail.FindName("PreviewSurface");
         var image = (Image)detail.FindName("OriginalImage");
         var window = WinRT.Interop.WindowNative.GetWindowHandle(host);
-        for (var attempt = 0; attempt < 5 && GetForegroundWindow() != window; attempt++)
+        host.RestoreWindow();
+        await Task.Delay(100);
+        if (GetForegroundWindow() != window)
         {
-            host.RestoreWindow();
-            await Task.Delay(100);
+            using (var grant = new TrayOverlapPanel(fixedPosition: true))
+                await grant.ActivateFixtureAsync();
+            for (var attempt = 0; attempt < 5 && GetForegroundWindow() != window; attempt++)
+            {
+                host.RestoreWindow();
+                await Task.Delay(100);
+            }
         }
         if (GetForegroundWindow() != window) throw new InvalidOperationException("图片输入测试窗口不在前台。");
         var location = surface.TransformToVisual(root).TransformPoint(new Point(0, 0));
@@ -87,8 +94,22 @@ internal static class ImageInputScenario
             Assert(Math.Abs(detail.ZoomScale - detail.FitScale) < .01, "滚轮缩放超过下限或未达到下限。");
             Wheel(-120); await Task.Delay(100);
             Assert(Math.Abs(detail.ZoomScale - detail.FitScale) < .01, "到达下限后仍响应为越界缩放。");
-            // The image is now smaller than its viewport: wheel must also work on the blank margin.
+            // Move cursor onto the actual blank left margin outside the fitted image rect before testing wheel zoom.
+            var marginLocal = new Point(Math.Max(4, detail.Origin.X * 0.5), surface.ActualHeight * .5);
+            Assert(marginLocal.X < detail.Origin.X, "图片预览左侧没有可供测试的空白边距。");
+            var marginPoint = new NativePoint
+            {
+                X = (int)Math.Round((location.X + marginLocal.X) * root.XamlRoot.RasterizationScale),
+                Y = (int)Math.Round((location.Y + marginLocal.Y) * root.XamlRoot.RasterizationScale)
+            };
+            if (!ClientToScreen(window, ref marginPoint) || !SetCursorPos(marginPoint.X, marginPoint.Y))
+                throw new IOException("无法定位图片空白边距测试指针。");
+            expected = marginPoint;
+            await Task.Delay(50);
             Wheel(120); await WaitAsync(() => detail.ZoomScale > detail.FitScale + .0001);
+            if (!SetCursorPos(point.X, point.Y)) throw new IOException("无法恢复图片锚点测试指针。");
+            expected = point;
+            await Task.Delay(50);
             detail.SetViewForTest(2, 150, 150); await Task.Delay(150);
             var horizontal = -detail.Origin.X; var vertical = -detail.Origin.Y;
             Input(new MouseInput { Flags = 2 }); pressed = true; await Task.Delay(80);

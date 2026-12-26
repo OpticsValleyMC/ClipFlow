@@ -21,7 +21,11 @@ if (!$SkipBuild) { & (Join-Path $PSScriptRoot 'Build.ps1') -OutputDirectory $bui
 
 Invoke-ClipFlowDesktopTest -UsesClipboard:(!$PagingOnly) -AllowClipboardOverwrite:$AllowClipboardOverwrite `
     -CaptureDesktopScreenshots:$CaptureDesktopScreenshots -Run {
-    $scenario = if ($PagingOnly) { 'quick-paging-check' } else { 'quick-check' }
-    Invoke-ClipFlowFixture (Join-Path $buildPath 'ClipFlow.exe') $scenario $testPath 'quick-results.txt' 45000
+    if ($PagingOnly) {
+        Invoke-ClipFlowFixture (Join-Path $buildPath 'ClipFlow.exe') 'quick-paging-check' $testPath 'quick-results.txt' 45000
+    } else {
+        Invoke-ClipFlowFixture (Join-Path $buildPath 'ClipFlow.exe') 'quick-check' $testPath 'quick-results.txt' 45000
+        Invoke-ClipFlowFixture (Join-Path $buildPath 'ClipFlow.exe') 'quick-paging-check' (Join-Path $testPath 'paging') 'quick-results.txt' 45000
+    }
     Write-Output "Quick history report: $testPath"
 }

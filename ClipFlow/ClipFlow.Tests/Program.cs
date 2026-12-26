@@ -22,13 +22,14 @@ void Check(bool value, string name) { if (!value) throw new Exception("FAIL: " +
 CapturedContent Text(string value) => new(ContentKind.Text, value, ContentIdentity.TextHash(value));
 
 [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-static void AbandonWriter(string path)
+static (WeakReference Connection, WeakReference Statement) AbandonWriter(string path)
 {
     // Deliberately leave both handles undisposed with the write lock held.
     var db = new NativeSqlite(path);
     db.Execute("BEGIN IMMEDIATE");
     var prepare = typeof(NativeSqlite).GetMethod("Prepare", BindingFlags.Instance | BindingFlags.NonPublic)!;
-    prepare.Invoke(db, ["SELECT 1", Array.Empty<object?>()]);
+    var statement = prepare.Invoke(db, ["SELECT 1", Array.Empty<object?>()])!;
+    return (new WeakReference(db), new WeakReference(statement));
 }
 
 try
@@ -38,8 +39,13 @@ try
         .OfType<DllImportAttribute>()
         .Where(import => import.Value == "winsqlite3")
         .ToArray();
-    Check(sqliteImports.Length > 0 && sqliteImports.All(import => import.CallingConvention == CallingConvention.StdCall),
-        "WinSQLite imports use the Windows x86 calling convention");
+    var sqliteCallbacks = typeof(NativeSqlite).GetNestedTypes(BindingFlags.NonPublic)
+        .Select(type => type.GetCustomAttribute<UnmanagedFunctionPointerAttribute>())
+        .OfType<UnmanagedFunctionPointerAttribute>()
+        .ToArray();
+    Check(sqliteImports.Length > 0 && sqliteImports.All(import => import.CallingConvention == CallingConvention.StdCall)
+        && sqliteCallbacks.Length >= 2 && sqliteCallbacks.All(cb => cb.CallingConvention == CallingConvention.StdCall),
+        "WinSQLite imports and unmanaged callbacks use the Windows x86 calling convention");
     Check(typeof(NativeSqlite).Assembly.GetCustomAttribute<DefaultDllImportSearchPathsAttribute>()?.Paths == DllImportSearchPath.System32,
         "the core assembly restricts native imports to System32");
 
@@ -58,13 +64,16 @@ try
     }
 
     var abandonedPath = Path.Combine(parent, "abandoned.db");
-    AbandonWriter(abandonedPath);
-    GC.Collect();
-    GC.WaitForPendingFinalizers();
+    var abandoned = AbandonWriter(abandonedPath);
+    for (var pass = 0; pass < 4 && (abandoned.Connection.IsAlive || abandoned.Statement.IsAlive); pass++)
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+    }
     using (var nextWriter = new NativeSqlite(abandonedPath))
     {
         nextWriter.Execute("CREATE TABLE recovered(id INTEGER)");
-        Check(nextWriter.Scalar("SELECT COUNT(*) FROM recovered") == 0,
+        Check(!abandoned.Connection.IsAlive && !abandoned.Statement.IsAlive && nextWriter.Scalar("SELECT COUNT(*) FROM recovered") == 0,
             "finalizing an abandoned statement and connection releases the write lock");
     }
 
@@ -76,7 +85,8 @@ try
         using var settingsDb = new NativeSqlite(sessionStore.DatabasePath);
         settingsDb.Execute("CREATE TRIGGER reject_recording BEFORE UPDATE ON settings WHEN NEW.key='recording' BEGIN SELECT RAISE(ABORT, 'recording blocked'); END");
         var recordingRejected = false;
-        try { await session.RunAsync(() => session.UpdateSettingsAsync(settings => settings with { RecordingEnabled = false })); }
+        // Also mutate Theme (written before 'recording') so atomicity proves no partial transaction committed.
+        try { await session.RunAsync(() => session.UpdateSettingsAsync(settings => settings with { Theme = ThemeMode.Dark, RecordingEnabled = false })); }
         catch (IOException ex) when (ex.Message == "recording blocked") { recordingRejected = true; }
         Check(recordingRejected && session.Settings == previous && await sessionStore.LoadSettingsAsync() == previous,
             "a failed session write publishes neither new settings nor a partial transaction");
@@ -99,20 +109,41 @@ try
         var secondToken = session.DeferCopyMove(secondCopy.Id, secondTouch);
         var latestTouch = await sessionStore.TouchChangeAsync(firstCopy.Id);
         var latestCopy = session.DeferCopyMove(firstCopy.Id, latestTouch);
-        Check(!session.IsCurrentCopy(firstCopy.Id, obsolete) && session.IsCurrentCopy(firstCopy.Id, latestCopy)
+        Check(session.HasAnyDeferredCopies
+            && !session.IsCurrentCopy(firstCopy.Id, obsolete) && session.IsCurrentCopy(firstCopy.Id, latestCopy)
+            && session.TryUpdateDeferredCopy(HistoryPreview.FromRecord(firstCopy with { CopiedAt = firstCopy.CopiedAt.AddSeconds(-5) }))
             && session.TakeDeferredCopy(firstCopy.Id, obsolete) is null
-            && session.TakeDeferredCopy(firstCopy.Id, latestCopy)?.Revision == latestTouch.Revision
-            && session.TakeDeferredCopy(secondCopy.Id, secondToken)?.Revision == secondTouch.Revision,
+            && session.TakeDeferredCopy(firstCopy.Id, latestCopy) is { } mergedFirst
+            && mergedFirst.Revision == latestTouch.Revision && mergedFirst.Updated!.CopiedAt == latestTouch.Updated!.CopiedAt
+            && session.TakeDeferredCopy(secondCopy.Id, secondToken)?.Revision == secondTouch.Revision
+            && !session.HasAnyDeferredCopies,
             "only the newest copy token can apply a deferred UI move while timestamps commit in real copy order");
+        var pasteTouch = await sessionStore.TouchChangeAsync(secondCopy.Id);
+        session.DeferPasteUpdate(secondCopy.Id, pasteTouch);
+        Check(session.HasAnyDeferredCopies && session.TakeDeferredPasteUpdate(secondCopy.Id)?.Revision == pasteTouch.Revision
+            && session.TakeDeferredPasteUpdate(secondCopy.Id) is null && !session.HasAnyDeferredCopies,
+            "deferred paste updates can be stored and consumed once");
+        session.DeferPasteUpdate(firstCopy.Id, latestTouch);
+        session.ForgetRemovedCopies([firstCopy.Id]);
+        Check(!session.HasAnyDeferredCopies, "forgetting removed copies clears deferred state");
+        await session.RunAsync(() => session.ChangeLayoutAsync(HistoryLayout.Grid));
+        await session.RunAsync(() => session.ChangeLanguageAsync(AppLanguage.English));
         var flushed = await sessionStore.LoadAsync();
-        Check(flushed.Select(record => record.Id).SequenceEqual([firstCopy.Id, secondCopy.Id])
+        Check(flushed.Select(record => record.Id).SequenceEqual([secondCopy.Id, firstCopy.Id])
+            && session.Settings is { Layout: HistoryLayout.Grid, Language: AppLanguage.English }
             && !session.HasDeferredCopy(firstCopy.Id) && !session.HasDeferredCopy(secondCopy.Id),
-            "committed copy touches preserve exact order even before deferred UI moves complete");
+            "committed copy touches preserve exact order and layout/language changes update session settings");
+
+        // Restore committed RecordingEnabled = true before verifying the in-memory pause override.
+        await session.RunAsync(() => session.UpdateSettingsAsync(settings => settings with { RecordingEnabled = true }));
+        Check(session.Settings.RecordingEnabled && session.EffectiveRecordingEnabled && !session.RecordingPausedInMemory,
+            "committed recording state starts enabled before testing in-memory pause");
         session.PauseRecordingInMemory();
-        Check(session.RecordingPausedInMemory && !session.EffectiveRecordingEnabled && session.Settings.RecordingEnabled == false || session.RecordingPausedInMemory && !session.EffectiveRecordingEnabled,
-            "in-memory pause blocks recording immediately without mutating uncommitted settings");
+        Check(session.RecordingPausedInMemory && !session.EffectiveRecordingEnabled
+            && session.Settings.RecordingEnabled && (await sessionStore.LoadSettingsAsync()).RecordingEnabled,
+            "in-memory pause blocks recording immediately without mutating committed settings");
         session.ClearRecordingPauseOverride();
-        Check(!session.RecordingPausedInMemory && session.EffectiveRecordingEnabled == session.Settings.RecordingEnabled,
+        Check(!session.RecordingPausedInMemory && session.EffectiveRecordingEnabled && session.Settings.RecordingEnabled,
             "clearing the in-memory pause override restores committed recording state");
     }
 
@@ -225,7 +256,6 @@ try
         await live.InitializeAsync();
         var liveWal = live.DatabasePath + "-wal";
         var sameSessionId = (await live.SaveAsync(Text(string.Concat(Enumerable.Repeat(liveDeleteMarker, 200))), 500)).Id;
-        await live.DeleteAsync(sameSessionId);
         static bool ContainsAscii(string path, string marker)
         {
             if (!File.Exists(path)) return false;
@@ -234,6 +264,9 @@ try
             stream.ReadExactly(bytes);
             return bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(marker)) >= 0;
         }
+        Check(ContainsAscii(live.DatabasePath, liveDeleteMarker) || ContainsAscii(liveWal, liveDeleteMarker),
+            "live delete marker is written to active storage before deletion");
+        await live.DeleteAsync(sameSessionId);
         Check(!live.CleanupPending && !ContainsAscii(live.DatabasePath, liveDeleteMarker) && !ContainsAscii(liveWal, liveDeleteMarker),
             "single deletion scrubs both active database and WAL while the writer connection stays open");
 
@@ -256,10 +289,27 @@ try
             "retrying deferred cleanup truncates WAL and scrubs both active database files once readers finish");
 
         await live.SaveAsync(Text(string.Concat(Enumerable.Repeat(livePruneMarker, 200))), 10);
+        Check(ContainsAscii(live.DatabasePath, livePruneMarker) || ContainsAscii(liveWal, livePruneMarker),
+            "live prune marker is written to active storage before eviction");
         for (var i = 0; i < 10; i++) await live.SaveAsync(Text($"live-keep-{i}"), 10);
         await live.RetryPendingCleanupAsync();
         Check(!live.CleanupPending && !ContainsAscii(live.DatabasePath, livePruneMarker) && !ContainsAscii(liveWal, livePruneMarker),
             "pruning schedules WAL truncation and scrubs evicted text from both active files without closing the writer");
+
+        // Deferred VACUUM after ClearAsync when a search snapshot is open completes on retry.
+        await live.SaveAsync(Text("clear-vacuum-fixture"), 10);
+        _ = await live.SearchIndexAsync("clear-vacuum");
+        readerConn.Execute("BEGIN");
+        try
+        {
+            _ = readerConn.Scalar("SELECT COUNT(*) FROM entries");
+            var clearedWhileReading = await live.ClearAsync(allData: false);
+            Check(clearedWhileReading.CleanupPending && live.CleanupPending,
+                "clearing history defers VACUUM while a search read snapshot is active");
+        }
+        finally { readerConn.Execute("ROLLBACK"); }
+        Check(!await live.RetryPendingCleanupAsync() && !live.CleanupPending,
+            "retrying deferred cleanup finishes VACUUM after search snapshot closes");
     }
 
     using var store = new HistoryStore(Path.Combine(parent, "fresh 数据目录"));
@@ -281,12 +331,20 @@ try
     using var longRestart = new HistoryStore(store.RootPath);
     await longRestart.InitializeAsync();
     Check((await longRestart.LoadAsync()).Single(r => r.Id == longRecord.Id).Text == longText, "two-million-character text survives database restart without truncation");
-    var pages = new TextPages(longText);
-    Check(pages.Count > 1 && string.Concat(Enumerable.Range(0, pages.Count).Select(pages.GetPage)) == longText, "long-text pages preserve every character and final content");
-    var boundaries = new TextPages("abc😀\r\nxyz", 4);
-    Check(string.Concat(Enumerable.Range(0, boundaries.Count).Select(boundaries.GetPage)) == "abc😀\r\nxyz"
-        && Enumerable.Range(0, boundaries.Count).All(i => !char.IsLowSurrogate(boundaries.GetPage(i)[0]) && !char.IsHighSurrogate(boundaries.GetPage(i)[^1])), "page boundaries preserve surrogate pairs and CRLF");
-    Check(TextPages.Preview(longText).Length <= 513 && new TextPages("").GetPage(0) == "", "list preview is bounded and empty details remain valid");
+    Check(TextPreview.Create(longText).Length <= 513 && TextPreview.Create("") == "", "bounded preview supports empty text");
+    var indented = new string(' ', 3000) + "\r\n\t　\n    import json\r\n    second line";
+    var deepMatchText = new string('a', 100) + "😀" + new string('b', 79) + "DEEP-NEEDLE tail";
+    var deepPreview = TextPreview.Create(deepMatchText, deepMatchText.IndexOf("DEEP-NEEDLE", StringComparison.Ordinal));
+    Check(TextPreview.Create(indented) == "import json\r\n    second line"
+        && TextPreview.Create(indented, indented.IndexOf("import", StringComparison.Ordinal)).StartsWith("import json")
+        && deepPreview.StartsWith("…😀", StringComparison.Ordinal) && deepPreview.Contains("DEEP-NEEDLE", StringComparison.Ordinal),
+        "leading blank lines and whitespace are skipped and mid-text search previews preserve leading ellipsis and surrogate pairs");
+    Check(TextPreview.Create(new string('x', 511) + "😀") == new string('x', 511) + "…",
+        "preview boundary preserves surrogate pairs");
+    var indentedRecord = await store.SaveAsync(Text(indented), 500);
+    Check((await store.LoadHistoryIndexAsync()).Single(p => p.Metadata.Id == indentedRecord.Id).Text!.StartsWith("import json")
+        && (await store.LoadPageAsync("", false)).Items.Single(p => p.Metadata.Id == indentedRecord.Id).Text!.StartsWith("import json")
+        && (await store.FindAsync(indentedRecord.Id))?.Text == indented, "SQLite preview skips blank lines without changing the original text");
 
     using var formatStore = new HistoryStore(Path.Combine(parent, "mixed formats"));
     await formatStore.InitializeAsync();
@@ -379,8 +437,8 @@ try
         && allPreviews.Select(row => row.Metadata.Id).SequenceEqual((await pickerStore.LoadAsync()).Select(row => row.Id)),
         "history pages visit equal timestamps in stable order without skips or duplicates");
     Check(allPreviews.All(row => row.Metadata.Text is null && row.Text!.Length <= 513)
-        && allPreviews.Single(row => row.Metadata.Id == embeddedNul.Id).Text == TextPages.Preview(embeddedNul.Text!)
-        && allPreviews.Last().Text == TextPages.Preview(olderMatch.Text!),
+        && allPreviews.Single(row => row.Metadata.Id == embeddedNul.Id).Text == TextPreview.Create(embeddedNul.Text!)
+        && allPreviews.Last().Text == TextPreview.Create(olderMatch.Text!),
         "preview pages bound text and preserve Unicode and embedded NUL");
     var matchPage = await pickerStore.LoadPageAsync("preview-key", false);
     Check(matchPage.Items.Single() is { } found && found.Metadata.Id == olderMatch.Id
@@ -389,7 +447,7 @@ try
     var unicodeMatch = await pickerStore.LoadPageAsync("𐐨", false);
     var nulMatch = await pickerStore.LoadPageAsync("\0界", false);
     Check(unicodeMatch.Items.Single().Metadata.Id == olderMatch.Id
-        && nulMatch.Items.Single().Text == TextPages.Preview(embeddedNul.Text!),
+        && nulMatch.Items.Single().Text == TextPreview.Create(embeddedNul.Text!),
         "SQLite search uses ordinal Unicode case folding and matches across embedded NULs");
     var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
     var noMatch = await pickerStore.LoadPageAsync("absent from the long-text fixture", false);
@@ -411,17 +469,43 @@ try
     finally { searchConnection.Execute("ROLLBACK"); }
     var searchPage = await pickerStore.LoadPageAsync("SEARCH WORD", false);
     var nextMatches = await pickerStore.LoadPageAsync("SEARCH WORD", false, searchPage.Next);
-    Check(searchPage.Items.Count == 40 && nextMatches.Items.Count == 40
-        && !searchPage.Items.Select(row => row.Metadata.Id).Intersect(nextMatches.Items.Select(row => row.Metadata.Id)).Any()
-        && (await pickerStore.LoadPageAsync("", true)).Items.Single().Metadata.Id == olderMatch.Id,
-        "search and favorites page over the full history");
+    var tailMatches = await pickerStore.LoadPageAsync("SEARCH WORD", false, nextMatches.Next);
+    var allSearchIds = searchPage.Items.Concat(nextMatches.Items).Concat(tailMatches.Items).Select(row => row.Metadata.Id).ToArray();
+    using (var db = new NativeSqlite(pickerStore.DatabasePath))
+    {
+        db.Execute("UPDATE entries SET favorite=1 WHERE id LIKE 'tie-0%'");
+    }
+    var favPage1 = await pickerStore.LoadPageAsync("", true);
+    var favPage2 = await pickerStore.LoadPageAsync("", true, favPage1.Next);
+    var favPage3 = await pickerStore.LoadPageAsync("", true, favPage2.Next);
+    Check(searchPage.Items.Count == 40 && nextMatches.Items.Count == 40 && tailMatches.Items.Count == 7 && tailMatches.Next is null
+        && allSearchIds.Distinct(StringComparer.Ordinal).Count() == 87
+        && favPage1.Items.Count == 40 && favPage2.Items.Count == 40 && favPage3.Items.Count == 8 && favPage3.Next is null
+        && favPage3.Items.Last().Metadata.Id == olderMatch.Id,
+        "search and favorites page over the full history without skips or duplicates");
     using (var cancelPage = new CancellationTokenSource())
     {
         cancelPage.Cancel();
         var canceledPage = false;
         try { await pickerStore.LoadPageAsync("search", false, cancellationToken: cancelPage.Token); }
         catch (OperationCanceledException) { canceledPage = true; }
-        Check(canceledPage, "obsolete page reads can be canceled");
+        Check(canceledPage, "pre-canceled page reads cancel immediately");
+    }
+    using (var midQueryCancel = new CancellationTokenSource())
+    {
+        var searchMethod = typeof(NativeSqlite).GetMethod("Search", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        midQueryCancel.CancelAfter(15);
+        var interruptedMidQuery = false;
+        try
+        {
+            searchMethod.Invoke(searchConnection, [
+                "WITH RECURSIVE spin(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM spin WHERE n<5000000) SELECT n FROM spin",
+                "x", midQueryCancel.Token, Array.Empty<object?>()
+            ]);
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is OperationCanceledException) { interruptedMidQuery = true; }
+        Check(interruptedMidQuery && searchConnection.Scalar("SELECT 1") == 1,
+            "SQLite progress handler interrupts active queries mid-execution and leaves the connection usable");
     }
     var copiedAt = await pickerStore.TouchAsync(olderMatch.Id);
     var afterCopy = await pickerStore.LoadPageAsync("", false);
@@ -633,35 +717,39 @@ try
     Check((await v2.LoadAsync()) is var oldRows && oldRows.Count == 2 && oldRows.All(r => r.IsFavorite && !r.IsPinned)
         && oldRows.Single(r => r.Id == "text").Text == "旧版收藏" && File.Exists(Path.Combine(v2.ImagesPath, "old.png"))
         && File.Exists(Path.Combine(v2.ImagesPath, "old.thumb.png")), "v2 to v3 preserves favorites, text and owned image files");
-    Check((await v2.LoadSettingsAsync()) is { Theme: ThemeMode.Dark, Backdrop: BackdropLevel.Strong, FavoriteSort: FavoriteSortMode.RecentCopy }, "old settings receive compatible backdrop and sort defaults");
+    Check((await v2.LoadSettingsAsync()) is { Theme: ThemeMode.Dark, Backdrop: BackdropLevel.Strong, FavoriteSort: HistorySortMode.RecentCopy, RecentSort: HistorySortMode.RecentCopy }, "old settings receive compatible backdrop and sort defaults");
     using var favoriteStore = new HistoryStore(Path.Combine(parent, "favorites"));
     await favoriteStore.InitializeAsync();
+    var middleFav = await favoriteStore.SaveAsync(Text("Middle"), 500);
     var alpha = await favoriteStore.SaveAsync(Text("Alpha"), 500);
     var beta = await favoriteStore.SaveAsync(Text("Beta"), 500);
     var other = await favoriteStore.SaveAsync(Text("not favorite"), 500);
+    await favoriteStore.SetFavoriteAsync(middleFav.Id, true);
     await favoriteStore.SetFavoriteAsync(alpha.Id, true); await favoriteStore.SetFavoriteAsync(beta.Id, true);
     await favoriteStore.SetPinnedAsync(alpha.Id, true); await favoriteStore.SetPinnedAsync(other.Id, true);
     var favorites = await favoriteStore.LoadAsync();
-    Check(FavoriteOrdering.Apply(favorites, FavoriteSortMode.RecentCopy).First().Id == alpha.Id
+    Check(HistoryOrdering.ApplyToFavorites(favorites, HistorySortMode.RecentCopy).First().Id == alpha.Id
         && favorites.First().Id == other.Id && !favorites.Single(r => r.Id == other.Id).IsPinned, "pinning affects favorites only and cannot pin non-favorites");
     await favoriteStore.SaveAsync(Text("Alpha"), 500);
     Check((await favoriteStore.LoadAsync()).Single(r => r.Id == alpha.Id).IsPinned, "duplicate copy preserves favorite pin");
     await favoriteStore.SetPinnedAsync(alpha.Id, false);
+    // Re-save Beta so all three sort modes have strictly distinct winners: Recent=Beta, Oldest=Middle, Content=Alpha.
+    await favoriteStore.SaveAsync(Text("Beta"), 500);
     favorites = await favoriteStore.LoadAsync();
-    Check(FavoriteOrdering.Apply(favorites, FavoriteSortMode.RecentCopy).First().Id == alpha.Id
-        && FavoriteOrdering.Apply(favorites, FavoriteSortMode.OldestCopy).First().Id == beta.Id
-        && FavoriteOrdering.Apply(favorites, FavoriteSortMode.Content).First().Id == alpha.Id, "favorite time and content ordering use actual content and copy times");
+    Check(HistoryOrdering.ApplyToFavorites(favorites, HistorySortMode.RecentCopy).First().Id == beta.Id
+        && HistoryOrdering.ApplyToFavorites(favorites, HistorySortMode.OldestCopy).First().Id == middleFav.Id
+        && HistoryOrdering.ApplyToFavorites(favorites, HistorySortMode.Content).First().Id == alpha.Id, "favorite time and content ordering produce distinct winners");
     await favoriteStore.SetPinnedAsync(beta.Id, true);
-    await favoriteStore.SaveSettingsAsync(new AppSettings(Backdrop: BackdropLevel.Solid, FavoriteSort: FavoriteSortMode.Content));
+    await favoriteStore.SaveSettingsAsync(new AppSettings(Backdrop: BackdropLevel.Solid, FavoriteSort: HistorySortMode.Content, RecentSort: HistorySortMode.OldestCopy));
     using var featureRestart = new HistoryStore(favoriteStore.RootPath); await featureRestart.InitializeAsync();
     Check((await featureRestart.LoadAsync()).Single(r => r.Id == beta.Id).IsPinned
-        && (await featureRestart.LoadSettingsAsync()) is { Backdrop: BackdropLevel.Solid, FavoriteSort: FavoriteSortMode.Content }, "pin, backdrop and favorite sort survive restart");
+        && (await featureRestart.LoadSettingsAsync()) is { Backdrop: BackdropLevel.Solid, FavoriteSort: HistorySortMode.Content, RecentSort: HistorySortMode.OldestCopy }, "pin, backdrop and independent history sort orders survive restart");
     await favoriteStore.SetFavoriteAsync(beta.Id, false);
     await favoriteStore.SetFavoriteAsync(beta.Id, true);
     Check(!(await favoriteStore.LoadAsync()).Single(r => r.Id == beta.Id).IsPinned, "removing a favorite clears its pin before re-favoriting");
     using (var db = new NativeSqlite(favoriteStore.DatabasePath))
-    { db.Execute("UPDATE settings SET value='999' WHERE key IN ('backdrop','favorite_sort')"); }
-    Check((await favoriteStore.LoadSettingsAsync()) is { Backdrop: BackdropLevel.Strong, FavoriteSort: FavoriteSortMode.RecentCopy }, "invalid appearance and sort settings fall back safely");
+    { db.Execute("UPDATE settings SET value='999' WHERE key IN ('backdrop','favorite_sort','recent_sort')"); }
+    Check((await favoriteStore.LoadSettingsAsync()) is { Backdrop: BackdropLevel.Strong, FavoriteSort: HistorySortMode.RecentCopy, RecentSort: HistorySortMode.RecentCopy }, "invalid appearance and sort settings fall back safely");
     using (var db = new NativeSqlite(migration.DatabasePath)) db.Execute("PRAGMA user_version=99");
     var rejected = false;
     using var newer = new HistoryStore(migration.RootPath);
@@ -691,11 +779,15 @@ try
     var alwaysBusy = await RetryPolicy.TryRunAsync(() => Task.FromResult((false, ++attempts)));
     Check(alwaysBusy is (false, 4), "persistent clipboard busy stops after four attempts without throwing");
     attempts = 0;
-    try { await RetryPolicy.RunAsync<int>(() => { attempts++; throw new IOException(); }, _ => true); } catch (IOException) { }
-    Check(attempts == 4, "persistent failure has bounded retries");
+    var persistentIoThrown = false;
+    try { await RetryPolicy.RunAsync<int>(() => { attempts++; throw new IOException(); }, _ => true); }
+    catch (IOException) { persistentIoThrown = true; }
+    Check(persistentIoThrown && attempts == 4, "persistent failure has bounded retries and propagates its exception");
     attempts = 0;
-    try { await RetryPolicy.RunAsync<int>(() => { attempts++; throw new InvalidDataException(); }, _ => false); } catch (InvalidDataException) { }
-    Check(attempts == 1, "unsupported format is not retried");
+    var unsupportedThrown = false;
+    try { await RetryPolicy.RunAsync<int>(() => { attempts++; throw new InvalidDataException(); }, _ => false); }
+    catch (InvalidDataException) { unsupportedThrown = true; }
+    Check(unsupportedThrown && attempts == 1, "unsupported format is not retried and propagates its exception");
     using var canceled = new CancellationTokenSource();
     canceled.Cancel();
     var observedCancellation = false;
@@ -772,13 +864,14 @@ try
         await unfavoriteStore.SetFavoriteAsync(newestFav.Id, true, 10);
         // Bring ordinary count back to 10 (9 remain after newestFav replaced ordinaryTen[0], add one more).
         var tenthOrdinary = await unfavoriteStore.SaveAsync(Text("ordinary-extra"), 10);
-        var evictedOther = await unfavoriteStore.SetFavoriteAsync(newestFav.Id, false, 10);
+        // Pass historyLimit: null to verify the DB settings fallback path.
+        var evictedOther = await unfavoriteStore.SetFavoriteAsync(newestFav.Id, false);
         var afterOtherEvict = await unfavoriteStore.LoadAsync();
         Check(evictedOther.Updated is { IsFavorite: false } && evictedOther.Updated.Id == newestFav.Id
             && evictedOther.RemovedIds.SequenceEqual([ordinaryTen[1].Id])
             && afterOtherEvict.Count(r => !r.IsFavorite && !r.IsPinned) == 10
             && afterOtherEvict.Any(r => r.Id == tenthOrdinary.Id),
-            "unfavoriting the newest record keeps it and evicts the oldest ordinary record to stay within limit");
+            "unfavoriting the newest record uses saved retention limit and evicts the oldest ordinary record");
     }
 
     // Issue 08: corrupted formats JSON on one row does not prevent loading healthy rows or corrupt raw DB data.
@@ -849,6 +942,52 @@ try
             "ExistsAsync and LoadTextsAsync verify record existence and load full texts on demand by ID");
     }
 
+    // Core coverage: ClipboardFormats bounds, FileReference formatting, IsCompletePng header/tail, LoadTextsAsync >200 batching, and bucket surrogate boundary.
+    {
+        var emptyFilesRejected = false;
+        try { ClipboardFormats.FromFiles([]); } catch (InvalidDataException) { emptyFilesRejected = true; }
+        var tooManyFilesRejected = false;
+        try { ClipboardFormats.FromFiles(Enumerable.Range(0, ClipboardFormats.MaxFiles + 1).Select(i => new FileReference(Path.Combine(parent, $"f{i}.txt"), false)).ToArray()); }
+        catch (InvalidDataException) { tooManyFilesRejected = true; }
+        var relativeFileRejected = false;
+        try { ClipboardFormats.FromFiles([new FileReference("relative.txt", false)]); } catch (InvalidDataException) { relativeFileRejected = true; }
+        var oversizedTextRejected = false;
+        try { ClipboardFormats.FromText(new string('z', ClipboardFormats.MaxTextLength + 1)); } catch (InvalidDataException) { oversizedTextRejected = true; }
+        Check(emptyFilesRejected && tooManyFilesRejected && relativeFileRejected && oversizedTextRejected
+            && ClipboardFormats.FromText(null) is null && ClipboardFormats.FromText("") is null
+            && ClipboardFormats.FormatFileSize(512).Contains("512")
+            && ClipboardFormats.FormatFileSize(2UL << 20).EndsWith("MB", StringComparison.Ordinal)
+            && ClipboardFormats.FormatFileSize(3UL << 30).EndsWith("GB", StringComparison.Ordinal)
+            && ClipboardFormats.FormatFileSize(4UL << 40).EndsWith("TB", StringComparison.Ordinal)
+            && new FileReference(Path.Combine(parent, "README"), false).Describe().Contains(LocalizedStrings.L("File"))
+            && new FileReference(Path.Combine(parent, "folder"), true).Describe() == LocalizedStrings.L("Folder"),
+            "ClipboardFormats and FileReference validate boundaries and format all file kinds and size units");
+
+        using var batchStore = new HistoryStore(Path.Combine(parent, "batch-and-png"));
+        await batchStore.InitializeAsync();
+        var ids = new List<string>(215);
+        for (var i = 0; i < 215; i++) ids.Add((await batchStore.SaveAsync(Text($"batch-item-{i}"), 500)).Id);
+        var loadedBatch = await batchStore.LoadTextsAsync(ids);
+        var badHeaderHash = ContentIdentity.ImageHash([9, 8, 7, 255], 1, 1);
+        var savedPng = await batchStore.SaveAsync(new CapturedContent(ContentKind.Image, null, badHeaderHash, Width: 1, Height: 1, ImagePng: png, ThumbnailPng: png), 500);
+        var corruptHeader = new byte[64];
+        Array.Copy(png, corruptHeader, Math.Min(png.Length, corruptHeader.Length));
+        corruptHeader[0] = 0;
+        File.WriteAllBytes(batchStore.ResolveFile(savedPng.ImagePath!), corruptHeader);
+        var reusedBadHeader = await batchStore.TryReuseImageAsync(badHeaderHash, 500);
+        var corruptEnd = new byte[Math.Max(64, png.Length)];
+        Array.Copy(png, corruptEnd, png.Length);
+        corruptEnd[^1] ^= 0xFF;
+        File.WriteAllBytes(batchStore.ResolveFile(savedPng.ImagePath!), corruptEnd);
+        var reusedBadEnd = await batchStore.TryReuseImageAsync(badHeaderHash, 500);
+        var surrogateKey = HistoryOrdering.GetContentSortBucketKey(new string('k', HistoryOrdering.ContentSortBucketPrefixLength - 1) + "😀tail");
+        Check(loadedBatch.Count == 215 && loadedBatch[ids[210]] == "batch-item-210"
+            && reusedBadHeader is null && reusedBadEnd is null
+            && HistoryOrdering.GetContentSortBucketKey("short") is null
+            && surrogateKey is { Length: HistoryOrdering.ContentSortBucketPrefixLength - 1 },
+            "LoadTextsAsync spans multiple 200-ID batches, IsCompletePng rejects bad PNG header/IEND, and sort bucket keys respect surrogate pairs");
+    }
+
     // Favorite content sort tie-breaking resolves shared >512-char prefixes without retaining full text.
     using (var tieSortStore = new HistoryStore(Path.Combine(parent, "favorite-content-ties")))
     {
@@ -862,13 +1001,13 @@ try
         await tieSortStore.SetFavoriteAsync(recLowerA.Id, true, 500);
         var previews = await tieSortStore.LoadHistoryIndexAsync();
         var texts = await tieSortStore.LoadTextsAsync(previews.Select(p => p.Metadata.Id).ToList());
-        var ranks = FavoriteOrdering.BuildContentSortRanks([
+        var ranks = HistoryOrdering.BuildContentSortRanks([
             previews.Select(p => (p.Metadata.Id, texts[p.Metadata.Id]!)).ToList()
         ]);
         var ordered = previews.OrderBy(p => p, Comparer<HistoryPreview>.Create((left, right) =>
-            FavoriteOrdering.Compare(left.Metadata, left.Text?[..^1], ranks[left.Metadata.Id],
-                right.Metadata, right.Text?[..^1], ranks[right.Metadata.Id], FavoriteSortMode.Content))).ToList();
-        var fullOrdered = FavoriteOrdering.Apply(await tieSortStore.LoadAsync(), FavoriteSortMode.Content).ToList();
+            HistoryOrdering.Compare(left.Metadata, left.Text?[..^1], ranks[left.Metadata.Id],
+                right.Metadata, right.Text?[..^1], ranks[right.Metadata.Id], HistorySortMode.Content))).ToList();
+        var fullOrdered = HistoryOrdering.ApplyToFavorites(await tieSortStore.LoadAsync(), HistorySortMode.Content).ToList();
         Check(ordered.Select(p => p.Metadata.Id).SequenceEqual(fullOrdered.Select(r => r.Id))
             && ordered[0].Metadata.Id == recLowerA.Id
             && ordered[1].Metadata.Id == recA.Id

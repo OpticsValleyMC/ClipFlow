@@ -74,7 +74,8 @@ internal static class QuickFeaturesScenario
             Check(failed && !missing.IsCopied, "copying a saved record whose image file is missing leaves success feedback off");
             await vm.DeleteAsync(missing);
             vm.Search = ""; await Task.Delay(100);
-            Check(Find<RecordCard>(root).All(card => ((TextBlock)card.FindName("PreviewText")).TextHighlighters.Count == 0), "clearing the search removes highlights from recycled cards");
+            var clearedCards = Find<RecordCard>(root).ToList();
+            Check(clearedCards.Count > 0 && clearedCards.All(card => ((TextBlock)card.FindName("PreviewText")).TextHighlighters.Count == 0), "clearing the search removes highlights from recycled cards");
             await vm.ChangeShortcutAsync(7, 0x79); // Ctrl + Alt + Shift + F10, never take the user's Alt+V.
             using var settingsReader = new HistoryStore(vm.Store.RootPath);
             var saved = await settingsReader.InitializeAndLoadAsync();
@@ -88,8 +89,18 @@ internal static class QuickFeaturesScenario
             Check(rejected && vm.Settings.HotkeyKey == 0x79, "custom shortcuts cannot intercept the standard Ctrl+V paste gesture");
             navigate("settings"); await Task.Delay(100);
             await IntegrationScenario.RenderAsync(root, Path.Combine(vm.Store.RootPath, "shortcut-settings.png"));
+            if (GetForegroundWindow() != WinRT.Interop.WindowNative.GetWindowHandle(main) && GetForegroundWindow() != otherHandle)
+            {
+                using var panel = new TrayOverlapPanel(true);
+                await panel.ActivateFixtureAsync();
+            }
+            other.Activate(); SetForegroundWindow(otherHandle);
+            await WaitAsync(() => GetForegroundWindow() == otherHandle);
             SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(main), 0x10, UIntPtr.Zero, IntPtr.Zero);
-            other.Activate(); await Task.Delay(150);
+            await WaitAsync(() => !IsWindowVisible(WinRT.Interop.WindowNative.GetWindowHandle(main)));
+            other.Activate(); SetForegroundWindow(otherHandle);
+            await WaitAsync(() => GetForegroundWindow() == otherHandle);
+            await Task.Delay(150);
             await NativeWindowCapture.SaveAsync(otherHandle, Path.Combine(vm.Store.RootPath, "paste-target.png"));
             input.Focus(FocusState.Programmatic); input.SelectionStart = 7; input.SelectionLength = 9;
             await NativeKeyboard.ChordAsync(otherHandle, 0x11, 0x12, 0x10, 0x79);
@@ -109,11 +120,12 @@ internal static class QuickFeaturesScenario
             await WaitAsync(() => list.Items.Count == 1);
             Check(list.Items.Count == 1, "floating favorites filter includes only saved favorites");
             favorites.IsChecked = false;
+            await WaitAsync(() => list.Items.Count == 3);
             search.Focus(FocusState.Programmatic);
             // Seed a committed query, so Enter tests picker selection rather
             // than committing a candidate from the user's active IME.
             search.Text = "alpha";
-            await Task.Delay(400);
+            await WaitAsync(() => list.Items.Count == 1);
             Check(list.Items.Count == 1 && vm.Search == "", $"floating search filters independently of the main window (rows={list.Items.Count}, floating={search.Text}, main={vm.Search})");
             await NativeWindowCapture.SaveAsync(quick.NativeHandle, Path.Combine(vm.Store.RootPath, "quick-history.png"));
             search.Focus(FocusState.Programmatic);
@@ -295,7 +307,7 @@ internal static class QuickFeaturesScenario
         try
         {
             await encodingStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            await vm.UpdateSettingsAsync(settings => settings with { Theme = ThemeMode.Light, Backdrop = BackdropLevel.Solid, FavoriteSort = FavoriteSortMode.Content });
+            await vm.UpdateSettingsAsync(settings => settings with { Theme = ThemeMode.Light, Backdrop = BackdropLevel.Solid, FavoriteSort = HistorySortMode.Content });
             check(vm.CaptureGeneration == startingGeneration, "changing appearance and sort leaves an in-flight capture valid");
         }
         finally { resumeEncoding.TrySetResult(); }
@@ -325,4 +337,6 @@ internal static class QuickFeaturesScenario
     private static async Task<AppSettings> InitializeAndLoadAsync(this HistoryStore store) { await store.InitializeAsync(); return await store.LoadSettingsAsync(); }
     [DllImport("user32")] private static extern IntPtr SendMessage(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32")] private static extern IntPtr GetForegroundWindow();
 }

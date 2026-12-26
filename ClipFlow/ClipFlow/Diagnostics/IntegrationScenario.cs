@@ -54,8 +54,9 @@ internal static class IntegrationScenario
             var compactStatus = (TextBlock)root.FindName("CompactRecordingLabel");
             var compactStatusGroup = (FrameworkElement)root.FindName("CompactRecordingStatus");
             var recordingAction = (Button)root.FindName("RecordingAction");
-            Assert(!vm.CanClearHistory && moreButton.IsEnabled && !clearHistoryItem.IsEnabled, "空历史时应能打开更多菜单，但不能清空。");
-            Assert(!status.IsOpen && compactStatusGroup.Visibility == Visibility.Visible && compactStatus.Text == "正在记录", "正常状态仍显示横幅。");
+            Assert(!vm.CanClearHistory && moreButton.IsEnabled && !clearHistoryItem.IsEnabled,
+                $"空历史时应能打开更多菜单，但不能清空。(CanClear={vm.CanClearHistory}, Records={vm.Records.Count}, MoreEnabled={moreButton.IsEnabled}, ItemEnabled={clearHistoryItem.IsEnabled})");
+            Assert(!status.IsOpen && compactStatusGroup.Visibility == Visibility.Visible && compactStatus.Text == LocalizedStrings.L("RecordingCompact"), "正常状态仍显示横幅。");
             Assert(((NavigationView)root.FindName("Navigation")).MenuItems.Count == 2, "独立图片页面未移除。");
             await CheckAsync("real text capture", async () =>
             {
@@ -86,7 +87,7 @@ internal static class IntegrationScenario
                 await WaitAsync(() => vm.Records[0].Record.CopiedAt > originalTime);
                 Assert(vm.Records.Count == 1, "重复内容生成了新记录。");
             });
-            await CheckAsync("long text capture, scroll, paging, full copy and restart", async () =>
+            await CheckAsync("long text capture, continuous scroll, full copy and restart", async () =>
             {
                 var line = "长文本内容：ClipFlow 保留原文与换行。😀\r\n";
                 var longText = "长文开头\r\n" + string.Concat(Enumerable.Repeat(line, 12_000)) + "长文末尾🚀";
@@ -102,14 +103,12 @@ internal static class IntegrationScenario
                     var detail = (TextDetailView)dialog.Content;
                     await WaitAsync(() => detail.IsLoaded && detail.ActualHeight > 0);
                     var textBox = (TextBox)detail.FindName("FullText");
-                    Assert(detail.PageCount > 1 && textBox.Text.StartsWith("长文开头"), "长文首部或分页丢失。");
+                    Assert(textBox.Text.StartsWith("长文开头") && textBox.Text.EndsWith("长文末尾🚀"), "完整文本缺少开头或结尾。");
                     var scroller = FindDescendant<ScrollViewer>(textBox);
                     await WaitAsync(() => scroller.ScrollableHeight > 0);
                     scroller.ChangeView(null, scroller.ScrollableHeight, null, true);
-                    await WaitAsync(() => scroller.VerticalOffset > 0);
+                    await WaitAsync(() => Math.Abs(scroller.VerticalOffset - scroller.ScrollableHeight) < 1);
                     await RenderAsync(dialog, Path.Combine(rootPath, "long-text-detail.png"));
-                    detail.GoToPage(detail.PageCount - 1);
-                    Assert(textBox.Text.EndsWith("长文末尾🚀"), "长文尾部丢失。");
                     await vm.CopyAsync(item);
                     Assert(await ClipboardFixture.ReadTextAsync() == longText, "复制的长文被截断。");
                 }
@@ -129,8 +128,12 @@ internal static class IntegrationScenario
                 Assert((await second.LoadAsync()).Single(r => r.Id == item.Id).Text == longText, "重启后的长文被截断。");
                 await vm.DeleteAsync(item);
                 // Bounded oversized input must not compromise subsequent events.
-                await SetTextAsync(new string('x', 2_000_001)); await Task.Delay(500);
+                await SetTextAsync(new string('x', 2_000_001)); await Task.Delay(600);
                 Assert(vm.Records.Count == 1, "超出上限的文本未正确跳过。");
+                const string afterOversized = "oversized recovery fixture";
+                await SetTextAsync(afterOversized);
+                await WaitAsync(() => vm.Records.Any(r => r.Preview == afterOversized));
+                await vm.DeleteAsync(vm.Records.Single(r => r.Preview == afterOversized));
             });
             await CheckAsync("favorite, search and own copy", async () =>
             {
@@ -143,8 +146,15 @@ internal static class IntegrationScenario
                 vm.Search = "集成验收";
                 await WaitAsync(() => vm.AppliedSearch == "集成验收");
                 Assert(vm.Records.Count == 1, "搜索失败。");
-                await vm.CopyAsync(first); await Task.Delay(300);
-                Assert((await vm.Store.LoadAsync()).Count == 1, "内部复制产生重复记录。");
+                await vm.CopyAsync(first);
+                var ownCopyTime = (await vm.Store.FindAsync(first.Id))?.CopiedAt;
+                Assert(ownCopyTime is not null, "内部复制后未在数据库中找到原记录。");
+                await WaitAsync(() => !first.IsCopied);
+                await WaitAsync(() => first.Record.CopiedAt == ownCopyTime);
+                await Task.Delay(600);
+                var afterOwnCopy = await vm.Store.LoadAsync();
+                Assert(afterOwnCopy.Count == 1 && afterOwnCopy[0].CopiedAt == ownCopyTime && first.Record.CopiedAt == ownCopyTime,
+                    "内部复制触发了二次采集或重复记录。");
                 navigate("recent");
             });
             await CheckAsync("pause and privacy flags", async () =>
@@ -166,12 +176,12 @@ internal static class IntegrationScenario
                     Math.Abs(resumePosition.X - pausePosition.X) <= 1 && Math.Abs(resumePosition.Y - pausePosition.Y) <= 1,
                     "切换到继续按钮后尺寸或位置发生变化。");
                 await RenderAsync(root, Path.Combine(rootPath, "recent-paused.png"));
-                await SetTextAsync("此内容在暂停期间复制，不能保存。"); await Task.Delay(300);
+                await SetTextAsync("此内容在暂停期间复制，不能保存。"); await Task.Delay(600);
                 Assert((await vm.Store.LoadAsync()).Count == 1, "暂停未生效。");
                 await vm.UpdateSettingsAsync(settings => settings with { RecordingEnabled = true });
                 Assert(!status.IsOpen && compactStatusGroup.Visibility == Visibility.Visible, "继续记录状态未恢复。");
                 var excluded = new DataPackage(); excluded.SetText("明确禁止历史保存的测试内容");
-                await SetDataAsync(excluded, false); await Task.Delay(400);
+                await SetDataAsync(excluded, false); await Task.Delay(600);
                 Assert((await vm.Store.LoadAsync()).Count == 1, "隐私标记未生效。");
             });
             await CheckAsync("real image capture and duplicate pixels", async () =>
@@ -413,7 +423,8 @@ internal static class IntegrationScenario
                     var image = vm.Records.Single(record => record.Record.Width == width && record.Record.Height == height);
                     foreach (var narrow in new[] { false, true })
                     {
-                        resize(narrow ? 760 : 1100, narrow ? 560 : 760); await Task.Delay(200);
+                        resize(narrow ? 760 : 1100, narrow ? 560 : 760);
+                        await WaitAsync(() => narrow ? root.ActualWidth < 800 : root.ActualWidth > 1000);
                         var dialog = createDetailDialog(image); var operation = dialog.ShowAsync();
                         try
                         {
@@ -424,7 +435,7 @@ internal static class IntegrationScenario
                             Assert(original.ActualWidth <= surface.ActualWidth && original.ActualHeight <= surface.ActualHeight, "适应窗口裁切了图片。");
                             Assert(Math.Abs(2 * detail.Origin.X + original.ActualWidth - surface.ActualWidth) < 2
                                 && Math.Abs(2 * detail.Origin.Y + original.ActualHeight - surface.ActualHeight) < 2, "原图未居中。");
-                            Assert(((TextBlock)detail.FindName("PixelLabel")).Text == $"{width} × {height} 像素"
+                            Assert(((TextBlock)detail.FindName("PixelLabel")).Text == LocalizedStrings.L("ImagePixelSize", width, height)
                                 && Grid.GetRow((FrameworkElement)detail.FindName("PreviewToolbar")) == 2, "预览未显示尺寸或底部工具栏。");
                             var minus = (Button)detail.FindName("ZoomOutButton"); var plus = (Button)detail.FindName("ZoomInButton");
                             Assert((string)minus.Content == "−" && (string)plus.Content == "+" && minus.Width == plus.Width, "缩放符号或尺寸不统一。");
@@ -450,7 +461,7 @@ internal static class IntegrationScenario
                 await WaitAsync(() => vm.Records.Count == 3);
                 await vm.DeleteAsync(vm.Records.Single(r => r.Preview == "temporary clipboard lock fixture"));
                 await LockClipboardAsync("persistent clipboard lock fixture", 1000);
-                await Task.Delay(100);
+                await Task.Delay(600);
                 Assert(vm.Records.Count == 2, "持续占用应在有限重试后跳过。");
                 await SetTextAsync("after clipboard lock fixture");
                 await WaitAsync(() => vm.Records.Count == 3);
@@ -466,11 +477,14 @@ internal static class IntegrationScenario
                 {
                     await vm.UpdateSettingsAsync(settings => settings with { Theme = mode });
                     await Task.Delay(250);
+                    if (mode == ThemeMode.Light) Assert(root.ActualTheme == ElementTheme.Light, "浅色主题未生效。");
+                    else if (mode == ThemeMode.Dark) Assert(root.ActualTheme == ElementTheme.Dark, "深色主题未生效。");
                     await RenderAsync(root, Path.Combine(rootPath, $"recent-{mode}.png"));
                 }
                 navigate("settings"); await Task.Delay(250);
                 await RenderAsync(root, Path.Combine(rootPath, "settings.png"));
-                resize(760,560); await Task.Delay(300);
+                resize(760, 560);
+                await WaitAsync(() => root.ActualWidth < 800 && !((NavigationView)root.FindName("Navigation")).IsPaneOpen);
                 await RenderAsync(root, Path.Combine(rootPath, "settings-narrow.png"));
                 navigate("recent"); await Task.Delay(250);
                 await RenderAsync(root, Path.Combine(rootPath, "recent-narrow.png"));
@@ -554,7 +568,7 @@ internal static class IntegrationScenario
         encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, (uint)target.PixelWidth, (uint)target.PixelHeight, 96, 96, pixels);
         await encoder.FlushAsync();
     }
-    private static T FindDescendant<T>(DependencyObject parent) where T : DependencyObject
+    internal static T FindDescendant<T>(DependencyObject parent) where T : DependencyObject
     {
         for (var index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(parent); index++)
         {

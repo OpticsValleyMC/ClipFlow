@@ -18,10 +18,11 @@ internal static class StartupScenario
         for (var i = 0; i < 60; i++) { if (condition()) return; await Task.Delay(100); }
         throw new TimeoutException("启动功能验收未完成。");
     }
-    internal static async Task CheckNativeAsync(MainViewModel vm, FrameworkElement root, TrayService tray)
+    internal static async Task CheckNativeAsync(MainViewModel vm, MainWindow window, FrameworkElement root, TrayService tray)
     {
         var report = new List<string>();
         StartupTask? task = null;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
         try
         {
             Assert(Package.Current.Id.Name == "OpticsValley.ClipFlow.StartupAcceptance", "只允许在独立验收包中修改启动状态。");
@@ -45,16 +46,20 @@ internal static class StartupScenario
             }
             Assert(!vm.StartupEnabled && !toggle.IsOn, $"外部状态变化没有刷新到设置页。VM={vm.StartupEnabled}, Toggle={toggle.IsOn}, Native={task.State}, Fresh={(await StartupTask.GetAsync(StartupService.TaskId)).State}, CanChange={vm.CanChangeStartup}, Status={vm.StartupDescription}");
             report.Add("PASS: external StartupTask state changes refresh into the settings control");
-            provider.Toggle(); await WaitAsync(() => vm.StartupEnabled);
-            await vm.SetStartupAsync(false);
-            Assert(task.State == StartupTaskState.Disabled && !vm.StartupEnabled, "关闭开机启动没有同步到 Windows。");
-            report.Add("PASS: disabling in the application disables the actual Windows task");
+            provider.Toggle(); await WaitAsync(() => vm.StartupEnabled && toggle.IsOn);
+            provider.Toggle(); await WaitAsync(() => !vm.StartupEnabled && task.State == StartupTaskState.Disabled && !toggle.IsOn);
+            report.Add("PASS: toggling off in Settings disables the actual Windows task");
             Assert(tray.HasShellIcon(), "验收包未注册系统托盘图标。");
             tray.RequestStartupToggleForTest();
             await WaitAsync(() => vm.StartupEnabled && task.State == StartupTaskState.Enabled && toggle.IsOn);
             tray.RequestStartupToggleForTest();
             await WaitAsync(() => !vm.StartupEnabled && task.State == StartupTaskState.Disabled && !toggle.IsOn);
             report.Add("PASS: tray startup command changes the native StartupTask and synchronizes Settings");
+            window.AppWindow.Hide();
+            await WaitAsync(() => !IsWindowVisible(hwnd));
+            PackagedActivation.Relaunch(vm.Store.RootPath);
+            await WaitAsync(() => IsWindowVisible(hwnd));
+            report.Add("PASS: packaged second activation redirects to and restores the hidden instance");
             report.Add("SUCCESS");
         }
         catch (Exception ex) { report.Add("FAIL: " + ex); }

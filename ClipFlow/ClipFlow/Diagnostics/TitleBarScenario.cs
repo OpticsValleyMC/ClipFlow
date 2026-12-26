@@ -35,11 +35,20 @@ internal static class TitleBarScenario
             var packed = new IntPtr(unchecked((int)((uint)(ushort)point.X | ((uint)(ushort)point.Y << 16))));
             Assert(SendMessage(hwnd, 0x84, UIntPtr.Zero, packed).ToInt64() == 2, "标题栏拖动区域未返回 HTCAPTION。");
             report.Add("PASS: native hit test recognizes the integrated title drag region");
+            var maxButton = (Button)root.FindName("CaptionMaximize");
+            var maxGlyph = (FontIcon)root.FindName("CaptionMaximizeGlyph");
             Invoke("CaptionMaximize");
             await WaitAsync(() => window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized });
-            Assert(((FontIcon)root.FindName("CaptionMaximizeGlyph")).Glyph == "\uE923", "最大化后未显示还原图标。");
+            Assert(maxGlyph.Glyph == "\uE923"
+                && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(maxButton) == ClipFlow.Core.LocalizedStrings.L("RestoreWindow")
+                && ToolTipService.GetToolTip(maxButton) as string == ClipFlow.Core.LocalizedStrings.L("Restore"),
+                "最大化后未更新还原图标、辅助名称或提示。");
             Invoke("CaptionMaximize");
             await WaitAsync(() => window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored });
+            Assert(maxGlyph.Glyph == "\uE922"
+                && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(maxButton) == ClipFlow.Core.LocalizedStrings.L("MaximizeWindow")
+                && ToolTipService.GetToolTip(maxButton) as string == ClipFlow.Core.LocalizedStrings.L("Maximize"),
+                "还原后未更新最大化图标、辅助名称或提示。");
             report.Add("PASS: themed maximize/restore buttons operate the native presenter and update accessible state");
             Invoke("CaptionMinimize");
             await WaitAsync(() => window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized });

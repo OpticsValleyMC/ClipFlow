@@ -65,8 +65,16 @@ try {
     & (Join-Path $PSScriptRoot 'Test-ReleaseReadiness.ps1') -ExpectedVersion $current.ToString() | Out-Null
     Assert-Rejected { & (Join-Path $PSScriptRoot 'Test-ReleaseReadiness.ps1') -ExpectedVersion $other.ToString() } 'match target version'
 
-    Write-Output 'PASS: test harness opt-in, reports, exit codes, timeout, debug marker check, version gate and fixture cleanup'
+    # Verify unexpected fixture error files fail validation even if a report exists.
+    foreach ($errorFile in 'unhandled-error.txt', 'picker-errors.txt') {
+        $errPath = Join-Path $testPath $errorFile
+        Set-Content -LiteralPath $errPath -Value 'simulated crash'
+        Assert-Rejected { Assert-ClipFlowNoFixtureErrors $testPath } $errorFile
+        Remove-Item -LiteralPath $errPath -Force
+    }
+    Assert-ClipFlowNoFixtureErrors $testPath
+
+    Write-Output 'PASS: test harness opt-in, reports, error-file checks, exit codes, timeout, debug marker check, version gate and fixture cleanup'
 } finally {
-    if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
-    Remove-Item -LiteralPath $testPath
+    if (Test-Path -LiteralPath $testPath) { Remove-Item -LiteralPath $testPath -Recurse -Force }
 }

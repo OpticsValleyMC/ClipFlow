@@ -34,7 +34,15 @@ try {
     Assert-Package ($packages.Count -eq 1) 'Upload ZIP contains one x64 MSIX'
 
     $symbols = @($upload.Entries | Where-Object FullName -match '\.appxsym$')
-    Assert-Package ($symbols.Count -eq 1) 'Upload ZIP contains a symbol package'
+    Assert-Package ($symbols.Count -eq 1 -and $symbols[0].Length -gt 0) 'Upload ZIP contains a non-empty symbol package'
+    $symbolFile = Join-Path $workPath ([IO.Path]::GetFileName($symbols[0].FullName))
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($symbols[0], $symbolFile)
+    $symbolZip = [IO.Compression.ZipFile]::OpenRead($symbolFile)
+    try {
+        Assert-Package (@($symbolZip.Entries | Where-Object FullName -match '(?i)\.pdb$').Count -gt 0) 'Symbol package is a valid ZIP containing PDB symbols'
+    } finally {
+        $symbolZip.Dispose()
+    }
 
     $packageFile = Join-Path $workPath ([IO.Path]::GetFileName($packages[0].FullName))
     [IO.Compression.ZipFileExtensions]::ExtractToFile($packages[0], $packageFile)
@@ -74,10 +82,10 @@ try {
     Assert-Package (
         @(
             $names | Where-Object {
-                $_ -match '(?i)(^|/)(history\.db|.*\.(db|sqlite|user|pfx)|integration-results\.txt|ClipFlow\.Tests\.exe|ClipFlow\.(master|reference.*)\.png)$'
+                $_ -match '(?i)(^|/)(history\.db.*|.*\.(db|db-wal|db-shm|sqlite|sqlite3|pdb|user|pfx|p12|key|pem|cer|snk)|StoreIdentity\.json|Package\.StoreAssociation\.xml|lifecycle-errors\.log.*|unhandled-error\.txt|picker-errors\.txt|.*-results\.txt|ClipFlow\.Tests\.exe|ClipFlow\.(master|reference.*)\.png)$'
             }
         ).Count -eq 0
-    ) 'No user history, test executable, signing key or design source image in payload'
+    ) 'No user history, debug symbols, logs, test outputs, signing keys or design source images in payload'
 
     $reader = [IO.StreamReader]::new($package.GetEntry('AppxManifest.xml').Open())
 
@@ -106,11 +114,12 @@ try {
         $manifest.Package.Properties.PublisherDisplayName -ceq $storeIdentity.PublisherDisplayName
     ) "Packaged display name matches configured Store reservation: $($storeIdentity.DisplayName)"
 
-    $family = $manifest.Package.Dependencies.TargetDeviceFamily
+    $family = @($manifest.Package.Dependencies.TargetDeviceFamily)
 
     Assert-Package (
-        $family.Name -eq 'Windows.Desktop' -and
-        $family.MinVersion -eq '10.0.19041.0'
+        $family.Count -eq 1 -and
+        $family[0].Name -eq 'Windows.Desktop' -and
+        $family[0].MinVersion -eq '10.0.19041.0'
     ) 'Packaged OS target is Windows 10 build 19041 or later'
 
     $caps = @($manifest.Package.Capabilities.ChildNodes | Where-Object NodeType -eq Element)
@@ -137,10 +146,13 @@ try {
         $application.EntryPoint -eq 'Windows.FullTrustApplication'
     ) 'Executable and full-trust desktop entry point resolve correctly'
 
-    foreach ($node in $manifest.SelectNodes(
+    $logoNodes = @($manifest.SelectNodes(
         '//@Logo | //@Square150x150Logo | //@Square44x44Logo | //@Wide310x150Logo | //@Square71x71Logo | //@Square310x310Logo | //@Image | //*[local-name()="Properties"]/*[local-name()="Logo"]'
-    )) {
+    ))
+    Assert-Package ($logoNodes.Count -ge 7) "Packaged manifest declares all expected logo/splash assets ($($logoNodes.Count))"
+    foreach ($node in $logoNodes) {
         $asset = ([string]$node.get_InnerText()).Replace('\', '/')
+        Assert-Package (![string]::IsNullOrWhiteSpace($asset) -and $asset.Length -gt 4) 'Packaged manifest logo path is valid'
         $stem = $asset.Substring(0, $asset.Length - 4)
         $found = ($names -contains $asset) -or @(
             $names | Where-Object {
@@ -181,12 +193,14 @@ Assert-Package ($LASTEXITCODE -eq 0) 'Windows SDK MakeAppx unpack/validation suc
 Assert-ClipFlowReleaseFiles $unpackedPath
 $report.Add('PASS: Release assemblies and all bundled license texts match the source distribution')
 
-foreach ($binary in 'ClipFlow.dll', 'ClipFlow.Core.dll') {
+foreach ($binary in 'ClipFlow.exe', 'ClipFlow.dll', 'ClipFlow.Core.dll') {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $unpackedPath $binary))
     Assert-Package (
         $info.FileVersion -eq $manifest.Package.Identity.Version -and
-        $info.ProductVersion -eq $manifest.Package.Identity.Version
-    ) "Packaged binary version matches manifest ($($manifest.Package.Identity.Version)): $binary"
+        $info.ProductVersion -eq $manifest.Package.Identity.Version -and
+        $info.CompanyName -eq 'OpticsValley' -and
+        $info.ProductName -eq 'ClipFlow'
+    ) "Packaged binary version and branding match manifest ($($manifest.Package.Identity.Version)): $binary"
 }
 
 $report.Add('SHA256: ' + (Get-FileHash -LiteralPath $UploadPath -Algorithm SHA256).Hash)

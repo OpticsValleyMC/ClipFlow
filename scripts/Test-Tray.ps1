@@ -21,5 +21,6 @@ if (!$SkipBuild) { & (Join-Path $PSScriptRoot 'Build.ps1') -OutputDirectory $bui
 Invoke-ClipFlowDesktopTest -UsesClipboard -AllowClipboardOverwrite:$AllowClipboardOverwrite `
     -CaptureDesktopScreenshots:$CaptureDesktopScreenshots -Run {
     Invoke-ClipFlowFixture (Join-Path $buildPath 'ClipFlow.exe') 'tray-check' $testPath 'tray-results.txt' 30000
-    Write-Output "Tray report: $testPath"
+    Invoke-ClipFlowFixture (Join-Path $buildPath 'ClipFlow.exe') 'tray-rapid-check' (Join-Path $testPath 'rapid') 'tray-rapid-results.txt' 30000
+    Write-Output "Tray reports: $testPath"
 }

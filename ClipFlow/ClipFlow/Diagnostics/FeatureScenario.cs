@@ -79,7 +79,7 @@ internal static class FeatureScenario
                 await vm.FavoriteAsync(record);
             }
             navigate("favorites");
-            await vm.UpdateSettingsAsync(settings => settings with { FavoriteSort = FavoriteSortMode.OldestCopy });
+            await vm.UpdateSettingsAsync(settings => settings with { FavoriteSort = HistorySortMode.OldestCopy });
             await vm.PinAsync(added[1]);
             Assert(vm.Records[0].Id == added[1].Id && added[1].PinnedVisibility == Visibility.Visible, "置顶没有高于时间排序。");
             vm.Search = "Alpha fixture";
@@ -87,13 +87,13 @@ internal static class FeatureScenario
             Assert(vm.Records.Count == 1 && vm.Records[0].Id == added[0].Id, "搜索不应显示不匹配的置顶记录。");
             vm.Search = "";
             await vm.PinAsync(added[1]);
-            await vm.UpdateSettingsAsync(settings => settings with { FavoriteSort = FavoriteSortMode.Content });
+            await vm.UpdateSettingsAsync(settings => settings with { FavoriteSort = HistorySortMode.Content });
             var fixtureOrder = vm.Records.Where(r => added.Any(a => a.Id == r.Id)).Select(r => r.Id).ToArray();
             Assert(fixtureOrder.SequenceEqual(added.Select(a => a.Id)), "收藏内容排序错误。");
             await vm.PinAsync(added[1]);
             using var restart = new HistoryStore(vm.Store.RootPath); await restart.InitializeAsync();
             Assert((await restart.LoadAsync()).Single(r => r.Id == added[1].Id).IsPinned
-                && (await restart.LoadSettingsAsync()) is { Backdrop: BackdropLevel.Solid, FavoriteSort: FavoriteSortMode.Content }, "新增设置重开后丢失。");
+                && (await restart.LoadSettingsAsync()) is { Backdrop: BackdropLevel.Solid, FavoriteSort: HistorySortMode.Content }, "新增设置重开后丢失。");
             // Let the navigation transition and virtualized item realization finish before capture.
             await Task.Delay(250); root.UpdateLayout();
             await IntegrationScenario.RenderAsync(root, Path.Combine(vm.Store.RootPath, "favorites-pinned.png"));

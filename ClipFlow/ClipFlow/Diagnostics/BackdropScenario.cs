@@ -19,7 +19,8 @@ internal static class BackdropScenario
         void Assert(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
         try
         {
-            report.Add($"ENV: MicaSupported={supported}; HighContrast={highContrast}");
+            if (!supported) report.Add("SKIP: Mica Alt is unsupported in this environment; verifying opaque fallback only");
+            if (highContrast) report.Add("SKIP: High Contrast active; semi-transparency and light/dark fallback color diff skipped");
             var fallback = (Border)root.FindName("BackdropFallback");
             var navigation = (NavigationView)root.FindName("Navigation");
             var render = (FrameworkElement)root.FindName("RenderBackdrop");

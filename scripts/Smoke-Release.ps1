@@ -5,6 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ClipFlow.TestSupport.ps1')
+. (Join-Path $PSScriptRoot 'ReleaseFiles.ps1')
 Assert-ClipFlowDesktopOptIn -Allowed:$AllowDesktopInteraction
 
 $repoPath = Split-Path $PSScriptRoot -Parent
@@ -12,9 +13,10 @@ $exePath = if ([IO.Path]::IsPathRooted($Executable)) { [IO.Path]::GetFullPath($E
     else { [IO.Path]::GetFullPath((Join-Path $repoPath $Executable)) }
 $reportRoot = Join-Path $repoPath ('artifacts/release-smoke-' + [Guid]::NewGuid().ToString('N'))
 
-if (!(Test-Path -LiteralPath $exePath)) {
+if (!(Test-Path -LiteralPath $exePath -PathType Leaf)) {
     throw 'Publish the Release app first.'
 }
+Assert-ClipFlowReleaseFiles (Split-Path $exePath -Parent)
 
 if (Get-Process ClipFlow -ErrorAction SilentlyContinue) {
     throw 'Release smoke uses the real application profile. Use a test user with no running ClipFlow instance.'
@@ -39,7 +41,8 @@ public static class ClipFlowReleaseSmoke {
     }
     public static bool HasIcon(IntPtr hwnd) {
         var id = new Identifier { Size=(uint)Marshal.SizeOf<Identifier>(), Window=hwnd, Id=1 };
-        return Shell_NotifyIconGetRect(ref id, out _) == 0;
+        Rect rect;
+        return Shell_NotifyIconGetRect(ref id, out rect) == 0;
     }
 }
 '@
@@ -64,10 +67,12 @@ Invoke-ClipFlowDesktopTest -Run {
         throw 'A ClipFlow instance is already running. Release smoke requires its own application instance.'
     }
     New-Item -ItemType Directory -Path $reportRoot | Out-Null
+    $lifecycleLog = Join-Path $env:LOCALAPPDATA 'ClipFlow/lifecycle-errors.log'
+    $lifecycleBytesBefore = if (Test-Path -LiteralPath $lifecycleLog -PathType Leaf) { (Get-Item -LiteralPath $lifecycleLog).Length } else { 0 }
     try {
-        $appProcess = Start-Process -FilePath $exePath -PassThru -WindowStyle Hidden
+        $appProcess = Start-Process -FilePath $exePath -PassThru
 
-        for ($attempt = 0; $attempt -lt 60; $attempt++) {
+        for ($attempt = 0; $attempt -lt 80; $attempt++) {
             Start-Sleep -Milliseconds 100
             $appProcess.Refresh()
 
@@ -77,17 +82,22 @@ Invoke-ClipFlowDesktopTest -Run {
 
             $windowHandle = $appProcess.MainWindowHandle
 
-            if ($windowHandle -ne [IntPtr]::Zero -and [ClipFlowReleaseSmoke]::HasIcon($windowHandle)) {
+            if ($windowHandle -ne [IntPtr]::Zero -and
+                [ClipFlowReleaseSmoke]::IsWindowVisible($windowHandle) -and
+                [ClipFlowReleaseSmoke]::HasIcon($windowHandle)) {
                 break
             }
         }
 
         Assert-Smoke (
             $windowHandle -ne [IntPtr]::Zero -and
+            [ClipFlowReleaseSmoke]::IsWindowVisible($windowHandle) -and
             ![ClipFlowReleaseSmoke]::IsHungAppWindow($windowHandle)
-        ) 'Release window starts and responds'
+        ) 'Release window starts visible and responds'
 
         Assert-Smoke ([ClipFlowReleaseSmoke]::HasIcon($windowHandle)) 'Release tray icon registered in Shell'
+        $lifecycleBytesAfter = if (Test-Path -LiteralPath $lifecycleLog -PathType Leaf) { (Get-Item -LiteralPath $lifecycleLog).Length } else { 0 }
+        Assert-Smoke ($lifecycleBytesAfter -le $lifecycleBytesBefore) 'Release startup logged no lifecycle errors'
 
         if (![ClipFlowReleaseSmoke]::PostToFixture($appProcess.Id, $windowHandle, 0x10, [UIntPtr]::Zero)) {
             throw 'Could not send WM_CLOSE to the test window.'

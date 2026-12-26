@@ -40,8 +40,8 @@ internal static class TrayScenario
                 await Task.Delay(250);
                 report.Add("PASS: changing the language keeps the current window, refreshes settings and the open history panel, and saves the preference");
             }
-            Assert(tray.MenuLabelsForTest().SequenceEqual(new[] { AppInfo.VersionLabel, "打开 ClipFlow", vm.RecordingButton, "开机自启动", "设置", "退出" }), "托盘菜单内容不匹配。");
-            Assert(tray.TooltipForTest == $"ClipFlow V{AppInfo.Version}\n正在记录剪贴板", "托盘悬浮提示没有显示版本和记录状态。");
+            Assert(tray.MenuLabelsForTest().SequenceEqual(new[] { AppInfo.VersionLabel, LocalizedStrings.L("OpenClipFlow"), vm.RecordingButton, LocalizedStrings.L("LaunchAtSignIn"), LocalizedStrings.L("Settings"), LocalizedStrings.L("Exit") }), "托盘菜单内容不匹配。");
+            Assert(tray.TooltipForTest == $"ClipFlow V{AppInfo.Version}\n{LocalizedStrings.L("TrayRecording")}", "托盘悬浮提示没有显示版本和记录状态。");
             report.Add("PASS: Shell icon registered; native menu contains app/version, open, recording toggle, exit");
             await vm.UpdateSettingsAsync(settings => settings with { RecordingEnabled = true });
             SendMessage(hwnd, 0x10, UIntPtr.Zero, IntPtr.Zero);
@@ -175,25 +175,25 @@ internal static class TrayScenario
             report.Add("PASS: 15 rapid right-click bursts reopen the Fluent tray menu cleanly without stalling or falling back");
             await CheckMenuAsync(false, altF4: true);
             report.Add("PASS: standard MenuFlyout survives duplicate callbacks; Escape and Alt+F4 dismiss it and allow reopening");
-            Assert(tray.MenuLabelsForTest()[2] == "暂停记录", "开启记录时托盘标签错误。");
+            Assert(tray.FluentMenuLabelsForTest()[2] == LocalizedStrings.L("PauseRecording"), "开启记录时标准托盘菜单标签错误。");
             await CheckMenuAsync(false, TrayService.ToggleRecordingCommand, 3);
             await WaitAsync(() => !vm.RecordingEnabled);
-            Assert(!IsWindowVisible(hwnd) && tray.MenuLabelsForTest()[2] == "继续记录", "托盘暂停未同步状态或打开了窗口。");
-            Assert(tray.TooltipForTest.EndsWith("\n记录已暂停", StringComparison.Ordinal), "暂停后托盘悬浮提示未更新。");
+            Assert(!IsWindowVisible(hwnd) && tray.FluentMenuLabelsForTest()[2] == LocalizedStrings.L("ResumeRecording"), "托盘暂停未同步状态或打开了窗口。");
+            Assert(tray.TooltipForTest.EndsWith("\n" + LocalizedStrings.L("TrayPaused"), StringComparison.Ordinal), "暂停后托盘悬浮提示未更新。");
             Assert(!(await vm.Store.LoadSettingsAsync()).RecordingEnabled, "托盘暂停状态未持久化。");
             var countBeforePause = (await vm.Store.LoadAsync()).Count;
             var paused = new DataPackage(); paused.SetText("paused tray fixture " + Guid.NewGuid());
             await ClipboardFixture.WriteAsync(paused);
-            await Task.Delay(400);
+            await Task.Delay(600);
             Assert((await vm.Store.LoadAsync()).Count == countBeforePause, "托盘暂停期间仍保存了内容。");
             await CheckMenuAsync(false, TrayService.ToggleRecordingCommand, 3);
             await WaitAsync(() => vm.RecordingEnabled);
-            Assert(!IsWindowVisible(hwnd) && tray.MenuLabelsForTest()[2] == "暂停记录"
+            Assert(!IsWindowVisible(hwnd) && tray.FluentMenuLabelsForTest()[2] == LocalizedStrings.L("PauseRecording")
                 && (await vm.Store.LoadSettingsAsync()).RecordingEnabled, "托盘继续记录未生效或未持久化。");
             await vm.UpdateSettingsAsync(settings => settings with { RecordingEnabled = false });
-            Assert(tray.MenuLabelsForTest()[2] == "继续记录", "界面修改状态后托盘标签未同步。");
+            Assert(tray.FluentMenuLabelsForTest()[2] == LocalizedStrings.L("ResumeRecording"), "界面修改状态后标准托盘菜单标签未同步。");
             await vm.UpdateSettingsAsync(settings => settings with { RecordingEnabled = true });
-            Assert(tray.TooltipForTest.EndsWith("\n正在记录剪贴板", StringComparison.Ordinal), "继续后托盘悬浮提示未更新。");
+            Assert(tray.TooltipForTest.EndsWith("\n" + LocalizedStrings.L("TrayRecording"), StringComparison.Ordinal), "继续后托盘悬浮提示未更新。");
             report.Add("PASS: real mouse clicks pause/resume while hidden; capture stops, settings persist, UI/menu labels stay synchronized");
             await CheckMenuAsync(false, TrayService.SettingsCommand, 5);
             await WaitAsync(() => IsWindowVisible(hwnd) && vm.SettingsVisibility == Visibility.Visible);
@@ -205,19 +205,16 @@ internal static class TrayScenario
             report.Add("PASS: real mouse click on native Open menu item restores the hidden main window");
             await CheckMenuAsync(true);
             report.Add("PASS: visible-window popup stays open and closes without changing main window visibility");
+            SendMessage(hwnd, 0x10, UIntPtr.Zero, IntPtr.Zero);
+            await WaitAsync(() => !IsWindowVisible(hwnd));
             tray.RequestRestoreForTest();
             await WaitAsync(() => IsWindowVisible(hwnd));
-            report.Add("PASS: tray selection callback restores window");
+            report.Add("PASS: tray selection callback restores hidden window");
             SendMessage(hwnd, 0x10, UIntPtr.Zero, IntPtr.Zero);
+            await WaitAsync(() => !IsWindowVisible(hwnd));
             // A second process must redirect to the hidden instance and exit, not start another recorder.
-            if (Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "startup-check")
+            using (var second = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false }))
             {
-                PackagedActivation.Relaunch(vm.Store.RootPath);
-                await WaitAsync(() => IsWindowVisible(hwnd));
-            }
-            else
-            {
-                using var second = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false });
                 Assert(second is not null, "无法启动第二进程。");
                 try
                 {
@@ -237,7 +234,7 @@ internal static class TrayScenario
             }
             report.Add("PASS: relaunch restores the hidden instance and avoids a second recorder");
             tray.RecreateForTest();
-            await Task.Delay(200);
+            await WaitAsync(() => tray.IsAvailable && tray.HasShellIcon());
             Assert(tray.IsAvailable && tray.HasShellIcon(), "任务栏重建后图标不可用。");
             report.Add("PASS: taskbar recreation callback preserves icon availability");
             report.Add("SUCCESS");

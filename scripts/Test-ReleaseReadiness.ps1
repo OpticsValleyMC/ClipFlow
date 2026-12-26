@@ -61,6 +61,12 @@ Assert-Release (
 
 [xml]$native = Get-Content -LiteralPath (Join-Path $repoPath 'ClipFlow/ClipFlow/app.manifest')
 Assert-Release ($native.assembly.assemblyIdentity.version -eq $identity.Version) 'Native manifest version matches the package'
+$execLevels = @($native.GetElementsByTagName('requestedExecutionLevel'))
+Assert-Release (
+    $execLevels.Count -eq 1 -and
+    $execLevels[0].level -eq 'asInvoker' -and
+    $execLevels[0].uiAccess -eq 'false'
+) 'Native manifest requests asInvoker with uiAccess=false (no elevation)'
 $licenses = Get-ClipFlowLicenses
 Assert-Release ($licenses.Count -gt 0) "Verified license inventory ($($licenses.Count) files)"
 
@@ -83,11 +89,12 @@ Assert-Release (
     $manifest.Package.Properties.PublisherDisplayName -ceq $expectedPublisherDisplayName
 ) "Package and application display names match configuration: $expectedDisplayName"
 
-$family = $manifest.Package.Dependencies.TargetDeviceFamily
+$family = @($manifest.Package.Dependencies.TargetDeviceFamily)
 
 Assert-Release (
-    $family.Name -eq 'Windows.Desktop' -and
-    $family.MinVersion -eq '10.0.19041.0'
+    $family.Count -eq 1 -and
+    $family[0].Name -eq 'Windows.Desktop' -and
+    $family[0].MinVersion -eq '10.0.19041.0'
 ) 'Windows 10 desktop minimum is build 19041'
 
 $startup=@($manifest.GetElementsByTagName('StartupTask','http://schemas.microsoft.com/appx/manifest/desktop/windows10'))
@@ -103,24 +110,30 @@ Assert-Release (
 $assetNames = @(
     [string]$manifest.Package.Properties.Logo,
     [string]$visual.Square150x150Logo,
-    [string]$visual.Square44x44Logo
+    [string]$visual.Square44x44Logo,
+    [string]$visual.DefaultTile.Wide310x150Logo,
+    [string]$visual.DefaultTile.Square71x71Logo,
+    [string]$visual.DefaultTile.Square310x310Logo,
+    [string]$visual.SplashScreen.Image
 )
-$assetNames += @($visual.DefaultTile.Attributes | Where-Object Name -like '*Logo' | ForEach-Object Value)
-$assetNames += [string]$visual.SplashScreen.Image
 $appPath = Join-Path $repoPath 'ClipFlow/ClipFlow'
 
 foreach ($asset in $assetNames) {
+    Assert-Release (![string]::IsNullOrWhiteSpace($asset)) 'Manifest asset attribute is non-empty'
     $directory = Join-Path $appPath (Split-Path $asset)
     $stem = [IO.Path]::GetFileNameWithoutExtension($asset)
-    $exists = (Test-Path -LiteralPath (Join-Path $appPath $asset)) -or
+    $exists = (Test-Path -LiteralPath (Join-Path $appPath $asset) -PathType Leaf) -or
         @(Get-ChildItem -LiteralPath $directory -File -Filter "$stem.scale-*.png").Count -gt 0
 
     Assert-Release $exists "Manifest asset exists (base or qualified scale): $asset"
 }
 
-$sourceFiles = Get-ChildItem -LiteralPath (Join-Path $repoPath 'ClipFlow'), (Join-Path $repoPath 'scripts') -Recurse -File |
+$scanRoots = @((Join-Path $repoPath 'ClipFlow'), (Join-Path $repoPath 'scripts'))
+$workflowRoot = Join-Path $repoPath '.github/workflows'
+if (Test-Path -LiteralPath $workflowRoot) { $scanRoots += $workflowRoot }
+$sourceFiles = Get-ChildItem -LiteralPath $scanRoots -Recurse -File |
     Where-Object {
-        $_.Extension -in '.cs', '.xaml', '.csproj', '.props', '.targets', '.pubxml', '.ps1', '.json' -and
+        $_.Extension -in '.cs', '.xaml', '.csproj', '.props', '.targets', '.pubxml', '.ps1', '.json', '.resx', '.appxmanifest', '.manifest', '.yml', '.yaml' -and
         $_.FullName -notmatch '[\\/](bin|obj|\.vs)[\\/]'
     }
 
@@ -129,13 +142,13 @@ Assert-Release ($absolutePaths.Count -eq 0) 'Source and build scripts contain no
 
 $runtimeFiles = @(
     $sourceFiles | Where-Object {
-        $_.Extension -eq '.cs' -and
-        $_.FullName -notmatch '[\\/](Diagnostics|ClipFlow.Tests)[\\/]'
+        $_.Extension -in '.cs', '.xaml' -and
+        $_.FullName -notmatch '[\\/]ClipFlow[\\/]Diagnostics[\\/]|[\\/]ClipFlow\.Tests[\\/]'
     }
 )
 
 $network = @(
-    $runtimeFiles | Select-String -Pattern '\b(HttpClient|WebClient|HttpWebRequest|TcpClient|UdpClient|Socket|WebSocket)\b|\bSystem\.Net\b|\b(WinHttp|WinInet|InternetOpen|URLDownloadToFile)\b'
+    $runtimeFiles | Select-String -Pattern '\b(HttpClient|HttpMessageInvoker|HttpRequestMessage|SocketsHttpHandler|WebClient|HttpWebRequest|TcpClient|UdpClient|Socket|WebSocket|ClientWebSocket|StreamSocket|DatagramSocket|MessageWebSocket|StreamWebSocket|BackgroundDownloader|BackgroundUploader|WebView2|CoreWebView2)\b|\bSystem\.Net\b|\bWindows\.(Networking|Web\.Http)\b|\b(WinHttp|WinInet|InternetOpen|HttpSendRequest|URLDownloadToFile|WSAStartup|ws2_32|urlmon|dnsapi)\b'
 )
 Assert-Release ($network.Count -eq 0) 'Runtime source scan found no networking/upload clients (not a packet-capture claim)'
 

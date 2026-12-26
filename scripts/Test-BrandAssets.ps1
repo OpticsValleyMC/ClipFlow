@@ -150,7 +150,20 @@ try {
     $ico.Dispose()
 }
 
-Assert-ClipFlowReleaseFiles (Split-Path $exePath -Parent)
+$releaseDir = Split-Path $exePath -Parent
+Assert-ClipFlowReleaseFiles $releaseDir
+Assert-Brand (Test-Path -LiteralPath (Join-Path $releaseDir 'Assets/ClipFlow.ico') -PathType Leaf) 'Release output bundles Assets/ClipFlow.ico'
+Assert-Brand (
+    !(Test-Path -LiteralPath (Join-Path $releaseDir 'Assets/ClipFlow.master.png')) -and
+    @(Get-ChildItem -LiteralPath (Join-Path $releaseDir 'Assets') -File -Filter 'ClipFlow.reference*.png' -ErrorAction SilentlyContinue).Count -eq 0
+) 'Release output excludes design master and reference PNGs'
+foreach ($assembly in 'ClipFlow.dll', 'ClipFlow.Core.dll') {
+    $assemblyInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $releaseDir $assembly))
+    Assert-Brand (
+        $assemblyInfo.FileVersion -eq $expectedVersion -and
+        $assemblyInfo.ProductVersion -eq $expectedVersion
+    ) "Release assembly version matches ($expectedVersion): $assembly"
+}
 $report.Add('PASS: Release assemblies and all bundled license texts match the source distribution')
 $report.Add('SUCCESS')
 $reportDirectory = Join-Path $repoPath ('artifacts/brand-check-' + [Guid]::NewGuid().ToString('N'))

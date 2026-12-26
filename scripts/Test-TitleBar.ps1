@@ -24,7 +24,7 @@ Invoke-ClipFlowDesktopTest -CaptureDesktopScreenshots:$CaptureDesktopScreenshots
         $env:CLIPFLOW_TEST_LEGACY_CHROME = if ($LegacyChrome) { '1' } else { $null }
         Invoke-ClipFlowFixture (Join-Path $buildPath 'ClipFlow.exe') 'chrome-check' $testPath 'mica-results.txt' 30000
         $captionReport = Join-Path $testPath 'titlebar-results.txt'
-        if (Test-Path -LiteralPath $captionReport) { Assert-ClipFlowTestReport $captionReport }
+        if ($LegacyChrome -or (Test-Path -LiteralPath $captionReport)) { Assert-ClipFlowTestReport $captionReport }
         Write-Output "Title bar and backdrop reports: $testPath"
     } finally {
         $env:CLIPFLOW_TEST_LEGACY_CHROME = $previousChrome

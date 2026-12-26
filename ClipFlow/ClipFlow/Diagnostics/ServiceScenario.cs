@@ -73,7 +73,14 @@ internal static class ServiceScenario
             () => { settled = true; return Task.CompletedTask; });
         if (!settled || stablePaste != PasteOutcome.Pasted || sends != 1)
             throw new InvalidOperationException("Auto-paste failed after settling target focus.");
-        report.Add("PASS: auto-paste settles target focus and verifies clipboard sequence before SendInput");
+        if (await PasteTarget.PasteCoreAsync(() => false, 50, () => 50, () => false, () => true, () => true, () => PasteTarget.FocusStatus.Ready, () => true) != PasteOutcome.Failed
+            || await PasteTarget.PasteCoreAsync(() => true, 50, () => 51, () => false, () => true, () => true, () => PasteTarget.FocusStatus.Ready, () => true) != PasteOutcome.ClipboardChanged
+            || await PasteTarget.PasteCoreAsync(() => true, 50, () => 50, () => false, () => false, () => true, () => PasteTarget.FocusStatus.Ready, () => true) != PasteOutcome.Failed
+            || await PasteTarget.PasteCoreAsync(() => true, 50, () => 50, () => false, () => true, () => false, () => PasteTarget.FocusStatus.Ready, () => true) != PasteOutcome.Failed
+            || await PasteTarget.PasteCoreAsync(() => true, 50, () => 50, () => false, () => true, () => true, () => PasteTarget.FocusStatus.Lost, () => true) != PasteOutcome.Failed
+            || await PasteTarget.PasteCoreAsync(() => true, 50, () => 50, () => false, () => true, () => true, () => PasteTarget.FocusStatus.Ready, () => false) != PasteOutcome.Failed)
+            throw new InvalidOperationException("PasteCoreAsync did not handle failure/cancellation branches accurately.");
+        report.Add("PASS: auto-paste settles target focus, verifies clipboard sequence and handles failure branches cleanly");
 
         TrayService.CheckWindowDestructionForTest();
         report.Add("PASS: WM_NCDESTROY detaches both tray and hotkey subclasses before explicit disposal");
@@ -159,12 +166,16 @@ internal static class ServiceScenario
             if (!timedOut || writes != 0)
                 throw new InvalidOperationException("Unresponsive storage provider did not time out independently without writing clipboard.");
 
+            var realProbe = Path.Combine(root, "offline", "late-real.txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(realProbe)!);
+            await File.WriteAllTextAsync(realProbe, "late");
+            var lateStorageFile = await Windows.Storage.StorageFile.GetFileFromPathAsync(realProbe);
             using var shutdownCts = new CancellationTokenSource();
             copyService.FileCopyTimeoutForTest = TimeSpan.FromSeconds(30);
             var canceledCopy = copyService.CopyAsync(slowFiles, store, cancellationToken: shutdownCts.Token);
             shutdownCts.Cancel();
             var canceledResult = await canceledCopy.WaitAsync(TimeSpan.FromSeconds(2));
-            stuckProvider.TrySetException(new IOException("late provider"));
+            stuckProvider.TrySetResult(lateStorageFile);
             await Task.Delay(30);
             if (canceledResult.Copied || writes != 0)
                 throw new InvalidOperationException("Canceled slow file copy did not stop promptly or wrote to clipboard.");
@@ -232,6 +243,27 @@ internal static class ServiceScenario
         if (image.Width != (int)width || image.Height != (int)height
             || image.ImagePng is not { Length: > 0 } || image.ThumbnailPng is not { Length: > 0 })
             throw new InvalidOperationException("A phone-sized photo failed to decode or encode.");
+        using (var thumbStream = new InMemoryRandomAccessStream())
+        {
+            using (var writer = new DataWriter(thumbStream))
+            {
+                writer.WriteBytes(image.ThumbnailPng);
+                await writer.StoreAsync();
+                writer.DetachStream();
+            }
+            thumbStream.Seek(0);
+            var thumbDecoder = await BitmapDecoder.CreateAsync(thumbStream);
+            if (thumbDecoder.PixelWidth != ImageService.ThumbnailMaxEdge || thumbDecoder.PixelHeight > ImageService.ThumbnailMaxEdge)
+                throw new InvalidOperationException($"Thumbnail dimensions were not bounded: {thumbDecoder.PixelWidth}x{thumbDecoder.PixelHeight}.");
+        }
+        var badPng = Path.Combine(root, "invalid-header.png");
+        await File.WriteAllBytesAsync(badPng, new byte[24]);
+        var badHeaderRejected = false;
+        try { _ = ImageService.ReadPngDimensions(badPng); }
+        catch (InvalidDataException) { badHeaderRejected = true; }
+        if (!badHeaderRejected)
+            throw new InvalidOperationException("ReadPngDimensions accepted an invalid PNG header.");
+        File.Delete(badPng);
         if (large) await File.WriteAllBytesAsync(Path.Combine(root, "large-test.png"), image.ImagePng);
     }
 }

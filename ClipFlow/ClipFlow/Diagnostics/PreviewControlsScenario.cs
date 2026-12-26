@@ -441,10 +441,14 @@ internal static class PreviewControlsScenario
 
         // Issue 10: slow non-canceling file copy does not block pause or shutdown and never writes clipboard late.
         var slowCopyRoot = Path.Combine(root, "slow-copy-exit");
+        var slowProbeFile = Path.Combine(slowCopyRoot, "offline.bin");
+        Directory.CreateDirectory(slowCopyRoot);
+        await File.WriteAllTextAsync(slowProbeFile, "slow-probe");
+        var slowStorageFile = await Windows.Storage.StorageFile.GetFileFromPathAsync(slowProbeFile);
         using (var vm = new MainViewModel(dispatcher, slowCopyRoot))
         {
             await vm.InitializeAsync();
-            var fileRec = await vm.Store.SaveAsync(ClipboardFormats.FromFiles([new(Path.Combine(root, "offline.bin"), false)]), 500);
+            var fileRec = await vm.Store.SaveAsync(ClipboardFormats.FromFiles([new(slowProbeFile, false)]), 500);
             await vm.InitializeAsync();
             var fileVm = vm.Records.Single(r => r.Id == fileRec.Id);
             var blockedStorage = new TaskCompletionSource<Windows.Storage.IStorageItem>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -458,7 +462,8 @@ internal static class PreviewControlsScenario
             // Shutdown must complete promptly even though blockedStorage ignores cancellation.
             await vm.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(2));
             await pendingCopy.WaitAsync(TimeSpan.FromSeconds(2));
-            blockedStorage.TrySetException(new IOException("late offline failure"));
+            // Resolve with a real StorageFile (not an exception) so late-write suppression is genuinely proven.
+            blockedStorage.TrySetResult(slowStorageFile);
             await Task.Delay(30);
             if (clipboardWrites != 0) throw new InvalidOperationException("Late storage completion wrote to the clipboard after shutdown.");
         }
@@ -508,7 +513,70 @@ internal static class PreviewControlsScenario
         }
         report.Add("PASS: clearing or deleting history invalidates pending slow file copies and prevents late clipboard writes");
 
-        // Follow-up P2 (favorites content sort): >512-char shared prefix favorites sort by full text without retaining Record.Text.
+        using (var vm = new MainViewModel(dispatcher, Path.Combine(root, "history-order")))
+        {
+            await vm.InitializeAsync();
+            var z = await vm.Store.SaveAsync(ClipboardFormats.FromText("Zebra sample")!, 500);
+            var a = await vm.Store.SaveAsync(ClipboardFormats.FromText("alpha sample")!, 500);
+            await vm.Store.SaveAsync(ClipboardFormats.FromText("https://example.test/sample")!, 500);
+            await vm.Store.SetFavoriteAsync(z.Id, true, 500);
+            await vm.Store.SetFavoriteAsync(a.Id, true, 500);
+            await vm.Store.SetPinnedAsync(z.Id, true);
+            await vm.InitializeAsync();
+            var history = new HistoryView { DataContext = vm };
+            var type = (ComboBox)history.FindName("TypeFilterBox");
+            var sort = (ComboBox)history.FindName("SortBox");
+            type.DataContext = sort.DataContext = vm;
+            history.Measure(new Windows.Foundation.Size(620, 400));
+            await Task.Yield();
+            type.SelectedIndex = (int)HistoryFilterKind.Text;
+            if (sort.SelectedIndex != 0 || !vm.Records.Select(r => r.Id).SequenceEqual([a.Id, z.Id]))
+                throw new InvalidOperationException("Recent text filter must ignore favorite pins and start newest first.");
+            sort.SelectedIndex = (int)HistorySortMode.OldestCopy;
+            await vm.UpdateSettingsAsync(s => s);
+            if (!vm.Records.Select(r => r.Id).SequenceEqual([z.Id, a.Id]))
+                throw new InvalidOperationException("Oldest first did not preserve the text filter.");
+            sort.SelectedIndex = (int)HistorySortMode.Content;
+            await vm.UpdateSettingsAsync(s => s);
+            await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText("Beta sample")!));
+            if (!vm.Records.Select(r => r.Preview).SequenceEqual(["alpha sample", "Beta sample", "Zebra sample"])
+                || vm.GetCachedRecentPage()?.Items[0].Text != "Beta sample")
+                throw new InvalidOperationException("Live A-Z insertion or the independent recent quick page is wrong.");
+            vm.Navigate("favorites");
+            type.SelectedIndex = (int)HistoryFilterKind.Text;
+            if (sort.SelectedIndex != 0 || vm.Records[0].Id != z.Id)
+                throw new InvalidOperationException("Favorites lost its sort mode or pin.");
+            sort.SelectedIndex = (int)HistorySortMode.Content;
+            await vm.UpdateSettingsAsync(s => s);
+            if (!vm.Records.Select(r => r.Id).SequenceEqual([z.Id, a.Id]))
+                throw new InvalidOperationException("A-Z must keep pinned favorites first.");
+            await vm.PinAsync(vm.Records[0]);
+            if (!vm.Records.Select(r => r.Id).SequenceEqual([a.Id, z.Id]))
+                throw new InvalidOperationException("Unpinned favorites should return to their alphabetical position.");
+            sort.SelectedIndex = (int)HistorySortMode.OldestCopy;
+            await vm.UpdateSettingsAsync(s => s);
+            vm.Navigate("recent");
+            if (sort.SelectedIndex != (int)HistorySortMode.Content || vm.Records.Count != 4)
+                throw new InvalidOperationException("Recent sort did not survive navigation.");
+            type.SelectedIndex = (int)HistoryFilterKind.Files;
+            foreach (var (folder, name) in new[] { ("Z", "Alpha.sample"), ("A", "Beta.sample"), ("B", "Other.txt") })
+            {
+                var file = new FileReference(Path.Combine(root, folder, name), false);
+                await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromFiles([file])));
+            }
+            var searched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(MainViewModel.AppliedSearch)) searched.TrySetResult();
+            };
+            vm.Search = "sample";
+            await searched.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (!vm.Records.Select(r => r.SortText).SequenceEqual(["Alpha.sample", "Beta.sample"]))
+                throw new InvalidOperationException("File search should sort by the displayed name, ignoring parent folders.");
+        }
+        report.Add("PASS: type and sort controls combine on both pages, isolate pins and keep live inserts and quick history ordered");
+
+        // Long shared prefixes require full-text comparison without retaining Record.Text.
         var favSortRoot = Path.Combine(root, "fav-content-sort");
         var sharedPrefix = new string('s', 550);
         string idA, idZ, idM, idLowerA, idB;
@@ -527,12 +595,12 @@ internal static class PreviewControlsScenario
             await vm.InitializeAsync();
 
             vm.Navigate("favorites");
-            await vm.UpdateSettingsAsync(s => s with { FavoriteSort = FavoriteSortMode.Content });
+            await vm.UpdateSettingsAsync(s => s with { FavoriteSort = HistorySortMode.Content });
             var actual = vm.Records.Select(r => r.Id).ToArray();
             if (!actual.SequenceEqual([idLowerA, idA, idM, idZ]) || vm.Records.Any(r => r.Record.Text is not null))
                 throw new InvalidOperationException($"Shared-prefix favorites sorted wrong or retained full text: {string.Join(',', actual)}");
 
-            // Adding a new colliding favorite live while on favorites in Content sort mode inserts in full-text order.
+            // Promote a previously unranked colliding item to favorites while RecentSort != Content and FavoriteSort == Content.
             await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText(sharedPrefix + "B")!));
             var itemB = (await vm.Store.LoadAsync()).Single(r => r.Text == sharedPrefix + "B");
             idB = itemB.Id;
@@ -540,7 +608,16 @@ internal static class PreviewControlsScenario
             await vm.FavoriteAsync(vm.Records.Single(r => r.Id == idB));
             vm.Navigate("favorites");
             if (!vm.Records.Select(r => r.Id).SequenceEqual([idLowerA, idA, idB, idM, idZ]))
-                throw new InvalidOperationException("Live-added shared-prefix favorite did not sort by full text.");
+                throw new InvalidOperationException("Live-promoted shared-prefix favorite did not sort by full text while RecentSort was not Content.");
+
+            // Also verify RecentSort = Content resolves a non-favorite colliding record.
+            await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText(sharedPrefix + "C")!));
+            var idC = (await vm.Store.LoadAsync()).Single(r => r.Text == sharedPrefix + "C").Id;
+            vm.Navigate("recent");
+            await vm.UpdateSettingsAsync(s => s with { RecentSort = HistorySortMode.Content });
+            if (!vm.Records.Select(r => r.Id).SequenceEqual([idLowerA, idA, idB, idC, idM, idZ])
+                || vm.Records.Any(r => r.Record.Text is not null))
+                throw new InvalidOperationException("Recent A-Z did not resolve the non-favorite shared-prefix record.");
         }
         // Reopening with FavoriteSort.Content saved immediately sorts colliding favorites on synchronous Navigate("favorites").
         using (var reopened = new MainViewModel(dispatcher, favSortRoot))

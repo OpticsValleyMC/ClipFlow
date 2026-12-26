@@ -131,6 +131,18 @@ function Assert-ClipFlowDebugExecutable {
     }
 }
 
+function Assert-ClipFlowNoFixtureErrors {
+    param([Parameter(Mandatory)][string]$DataDirectory)
+
+    foreach ($errorFile in 'unhandled-error.txt', 'picker-errors.txt') {
+        $path = Join-Path $DataDirectory $errorFile
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $detail = Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue
+            throw "Fixture wrote unexpected error file ($errorFile): $detail"
+        }
+    }
+}
+
 function Invoke-ClipFlowFixture {
     param(
         [string]$Executable,
@@ -151,6 +163,7 @@ function Invoke-ClipFlowFixture {
         $env:CLIPFLOW_TEST_DATA_ROOT = $DataDirectory
         $process = Start-Process -FilePath $Executable -PassThru -WindowStyle Hidden
         Wait-ClipFlowFixture $process $TimeoutMilliseconds "$Scenario (reports in $DataDirectory)"
+        Assert-ClipFlowNoFixtureErrors $DataDirectory
         Assert-ClipFlowTestReport $report
     } finally {
         $env:CLIPFLOW_SELF_TEST = $previousScenario
