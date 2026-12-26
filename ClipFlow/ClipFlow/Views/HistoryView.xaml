@@ -55,8 +55,8 @@
                         <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <Grid Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="6">
                             <FontIcon Glyph="{Binding TypeGlyph}" Visibility="{Binding TextVisibility}" FontSize="32" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <Grid Visibility="{Binding ImageVisibility}">
-                                <Image views:ThumbnailViewport.Enabled="True" Source="{Binding Thumbnail}" Stretch="Uniform" Visibility="{Binding ImagePreviewVisibility}"/>
+                            <Grid Visibility="{Binding ImageVisibility}" views:ThumbnailViewport.Enabled="True">
+                                <Image Source="{Binding Thumbnail}" Stretch="Uniform" Visibility="{Binding ImagePreviewVisibility}"/>
                                 <FontIcon Glyph="&#xE8B9;" Visibility="{Binding ImageFailureVisibility}" FontSize="28"
                                     AutomationProperties.Name="{Binding Value, Source={StaticResource L_ImageUnavailable}}"/>
                             </Grid>
@@ -87,14 +87,20 @@
             </InfoBar.ActionButton>
         </InfoBar>
         <Grid Grid.Row="1" ColumnSpacing="8">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="132"/><ColumnDefinition Width="152"/></Grid.ColumnDefinitions>
             <TextBox Text="{Binding Search, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="{Binding SearchPlaceholder}" AutomationProperties.Name="{Binding SearchPlaceholder}"/>
-            <ComboBox Grid.Column="1" SelectedIndex="{Binding TypeFilter, Mode=TwoWay}" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ContentType}}">
+            <ComboBox x:Name="TypeFilterBox" Grid.Column="1" SelectedIndex="{Binding TypeFilter, Mode=TwoWay}" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ContentType}}">
                 <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_AllTypes}"/>
                 <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Text}"/>
                 <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Image}"/>
                 <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Files}"/>
                 <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_WebLink}"/>
+            </ComboBox>
+            <ComboBox Grid.Column="2" x:Name="SortBox" SelectedIndex="{Binding SortIndex, Mode=TwoWay}" HorizontalAlignment="Stretch"
+                IsEnabled="{Binding IsReady}" AutomationProperties.Name="{Binding Value, Source={StaticResource L_HistorySort}}">
+                <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_NewestFirst}"/>
+                <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_OldestFirst}"/>
+                <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SortByContent}"/>
             </ComboBox>
         </Grid>
         <Grid Grid.Row="2" ColumnSpacing="10">
@@ -109,16 +115,10 @@
                 AutomationProperties.Name="{Binding Value, Source={StaticResource L_MoreActions}}" ToolTipService.ToolTip="{Binding Value, Source={StaticResource L_MoreActions}}">
                 <FontIcon Glyph="&#xE712;" FontSize="16"/>
                 <Button.Flyout>
-                    <MenuFlyout><MenuFlyoutItem Text="{Binding Value, Source={StaticResource L_ClearHistory}}"
+                    <MenuFlyout><MenuFlyoutItem x:Name="ClearHistoryItem" Text="{Binding Value, Source={StaticResource L_ClearHistory}}"
                         IsEnabled="{Binding CanClearHistory}" Command="{Binding ClearHistoryCommand}"/></MenuFlyout>
                 </Button.Flyout>
             </Button>
-            <ComboBox Grid.Column="2" x:Name="FavoriteSortBox" SelectedIndex="{Binding FavoriteSortIndex, Mode=TwoWay}" Width="150"
-                Visibility="{Binding FavoritesVisibility}" IsEnabled="{Binding IsReady}" AutomationProperties.Name="{Binding Value, Source={StaticResource L_FavoriteSort}}">
-                <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_NewestFirst}"/>
-                <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_OldestFirst}"/>
-                <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SortByContent}"/>
-            </ComboBox>
         </Grid>
         <ListView x:Name="HistoryList" Grid.Row="3" Margin="0,0,-20,0" Padding="0,0,20,0" SelectionMode="None" IsItemClickEnabled="False"
             HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -131,7 +131,8 @@
         <GridView x:Name="HistoryGrid" Grid.Row="3" Margin="0,0,-20,0" Padding="0,0,20,0" SelectionMode="None" IsItemClickEnabled="False" Visibility="Collapsed"
             ItemTemplate="{StaticResource TileTemplate}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled"
             ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollMode="Enabled"
-            SizeChanged="HistoryGrid_SizeChanged" Loaded="HistoryGrid_Loaded" AutomationProperties.Name="{Binding Value, Source={StaticResource L_HistoryList}}">
+            AutomationProperties.Name="{Binding Value, Source={StaticResource L_HistoryList}}">
+            <GridView.ItemContainerTransitions><TransitionCollection/></GridView.ItemContainerTransitions>
             <GridView.ItemContainerStyle>
                 <Style TargetType="GridViewItem">
                     <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="VerticalContentAlignment" Value="Stretch"/>

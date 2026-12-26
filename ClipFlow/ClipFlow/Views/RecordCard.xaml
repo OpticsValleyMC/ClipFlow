@@ -35,10 +35,12 @@
                         <TextBlock Text="{Binding MoreFiles}" Visibility="{Binding MoreFilesVisibility}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                     </StackPanel>
                     <StackPanel Visibility="{Binding ImageVisibility}" Spacing="8">
-                        <Image local:ThumbnailViewport.Enabled="True" Source="{Binding Thumbnail}" Height="150" Stretch="Uniform" HorizontalAlignment="Left" Visibility="{Binding ImagePreviewVisibility}" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ImageThumbnail}}"/>
-                        <Border Visibility="{Binding ImageFailureVisibility}" Padding="20" Background="{ThemeResource LayerFillColorDefaultBrush}" CornerRadius="4">
-                            <StackPanel Spacing="8"><FontIcon Glyph="&#xE8B9;" FontSize="24"/><TextBlock Text="{Binding Value, Source={StaticResource L_ImageUnavailable}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-                        </Border>
+                        <Grid Height="150" local:ThumbnailViewport.Enabled="True">
+                            <Image Source="{Binding Thumbnail}" Stretch="Uniform" HorizontalAlignment="Left" Visibility="{Binding ImagePreviewVisibility}" AutomationProperties.Name="{Binding Value, Source={StaticResource L_ImageThumbnail}}"/>
+                            <Border Visibility="{Binding ImageFailureVisibility}" Padding="20" Background="{ThemeResource LayerFillColorDefaultBrush}" CornerRadius="4">
+                                <StackPanel Spacing="8" VerticalAlignment="Center"><FontIcon Glyph="&#xE8B9;" FontSize="24"/><TextBlock Text="{Binding Value, Source={StaticResource L_ImageUnavailable}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
+                            </Border>
+                        </Grid>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBlock Text="{Binding Dimensions}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <TextBlock Text="{Binding ImageSizeLabel}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>

@@ -111,11 +111,11 @@ public sealed class NativeSqlite : IDisposable
             if (mode == 1)
                 result = ClipboardFormats.GetWebLink(text)?.OriginalString;
             else if (mode == 2)
-                result = TextPages.PreviewAround(text, 0);
+                result = TextPreview.Create(text, 0);
             else
             {
                 var match = text.IndexOf(_searchQuery, StringComparison.OrdinalIgnoreCase);
-                result = match < 0 ? null : TextPages.PreviewAround(text, match);
+                result = match < 0 ? null : TextPreview.Create(text, match);
             }
             if (result is not null)
                 sqlite3_result_text(context, result, Encoding.UTF8.GetByteCount(result), new IntPtr(-1));

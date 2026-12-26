@@ -41,12 +41,9 @@ public static class HistorySearch
 
 // The selector lets the UI keep stable row objects while the index operates on clipboard records.
 public sealed class HistoryIndex<T>(Func<T, ClipboardRecord> recordOf, Func<ClipboardRecord, T> create,
-    Action<T, ClipboardRecord> update, Func<T, HistoryPreview>? previewOf = null, Func<T, string?>? sortTextOf = null,
-    Func<T, ContentSortRank?>? sortRankOf = null) where T : class
+    Action<T, ClipboardRecord> update, Func<T, HistoryPreview>? previewOf = null) where T : class
 {
     private readonly Func<T, HistoryPreview> _previewOf = previewOf ?? (item => HistoryPreview.FromRecord(recordOf(item)));
-    private readonly Func<T, string?> _sortTextOf = sortTextOf ?? (item => recordOf(item).Text);
-    private readonly Func<T, ContentSortRank?> _sortRankOf = sortRankOf ?? (_ => null);
     private List<T> _items = [];
     private Dictionary<string, T> _byId = new(StringComparer.Ordinal);
     private HistoryPage? _recentPage;
@@ -135,21 +132,17 @@ public sealed class HistoryIndex<T>(Func<T, ClipboardRecord> recordOf, Func<Clip
         return item;
     }
 
-    public int InsertionIndex(IList<T> items, T item, FavoriteSortMode? favoriteSort = null, int skip = -1)
+    public int InsertionIndex(IList<T> items, T item, Comparison<T>? compare = null, int skip = -1)
     {
-        var record = recordOf(item);
-        var sortText = _sortTextOf(item);
-        var sortRank = _sortRankOf(item);
         var low = 0;
         var high = items.Count - (skip >= 0 ? 1 : 0);
         while (low < high)
         {
             var middle = (low + high) / 2;
             var otherItem = items[skip >= 0 && middle >= skip ? middle + 1 : middle];
-            var other = recordOf(otherItem);
-            var order = favoriteSort is { } sort
-                ? FavoriteOrdering.Compare(other, _sortTextOf(otherItem), _sortRankOf(otherItem), record, sortText, sortRank, sort)
-                : ClipboardRecord.CompareRecent(other, record);
+            var order = compare is null
+                ? ClipboardRecord.CompareRecent(recordOf(otherItem), recordOf(item))
+                : compare(otherItem, item);
             if (order < 0) low = middle + 1;
             else high = middle;
         }

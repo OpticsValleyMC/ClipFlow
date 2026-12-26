@@ -71,7 +71,9 @@ public sealed class ThemeService
     }
 #if DEBUG
     internal bool MicaEnabledForTest => _mica;
-    internal bool CustomConfiguredForTest => _controller is not null
+    internal bool CustomConfiguredForTest => _controller is not null && _configuration is not null
+        && _configuration.Theme == (_root.ActualTheme == ElementTheme.Dark ? SystemBackdropTheme.Dark : SystemBackdropTheme.Light)
+        && _controller.TintColor == TintColor()
         && Math.Abs(_controller.TintOpacity - (_level == BackdropLevel.Subtle ? .85f : .55f)) < .001f
         && Math.Abs(_controller.LuminosityOpacity - (_level == BackdropLevel.Subtle ? .98f : .85f)) < .001f;
     internal void ConfigureBackdropForTest(bool supported) => ConfigureBackdrop(supported && !WindowCompatibility.ForceFallback && MicaController.IsSupported());

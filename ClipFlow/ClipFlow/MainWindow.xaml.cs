@@ -3,6 +3,7 @@ using ClipFlow.Core;
 using ClipFlow.Services;
 using ClipFlow.ViewModels;
 using ClipFlow.Views;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -15,6 +16,7 @@ namespace ClipFlow;
 public sealed partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel;
+    private readonly InputNonClientPointerSource _nonClientInput;
     private readonly ThemeService _themes;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _feedbackTimer;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _shortcutRetry;
@@ -43,6 +45,7 @@ public sealed partial class MainWindow : Window
             {
                 AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Collapsed;
                 LegacyCaptionButtons.Visibility = Visibility.Visible;
+                AppWindow.Changed += (_, _) => UpdateCaptionState();
             }
             SetTitleBar(AppTitleBar);
         }
@@ -51,7 +54,9 @@ public sealed partial class MainWindow : Window
             AppTitleBar.Visibility = Visibility.Collapsed;
             Root.RowDefinitions[0].Height = new GridLength(0);
         }
-        AppWindow.Changed += (_, _) => UpdateCaptionState();
+        _nonClientInput = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+        _nonClientInput.EnteredMoveSize += OnEnteredMoveSize;
+        _nonClientInput.ExitedMoveSize += OnExitedMoveSize;
         ResizeInDips(1100, 760);
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -110,6 +115,14 @@ public sealed partial class MainWindow : Window
             RefreshShortcutCheck();
         };
     }
+
+    private void OnEnteredMoveSize(InputNonClientPointerSource sender, EnteredMoveSizeEventArgs args)
+    {
+        if (args.MoveSizeOperation != MoveSizeOperation.Move) HistoryContent.BeginGridResize();
+    }
+
+    private void OnExitedMoveSize(InputNonClientPointerSource sender, ExitedMoveSizeEventArgs args) =>
+        HistoryContent.EndGridResize();
 
     private async Task RefreshStartupOnActivationAsync()
     {
@@ -221,7 +234,7 @@ public sealed partial class MainWindow : Window
         else if (Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "startup-check" && Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT") is not null)
         {
             NavigateForTest("settings");
-            try { await Diagnostics.StartupScenario.CheckNativeAsync(_viewModel, Root, _tray); }
+            try { await Diagnostics.StartupScenario.CheckNativeAsync(_viewModel, this, Root, _tray); }
             finally { await ExitAsync(); }
         }
         else if (Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "chrome-check" && Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT") is not null)
@@ -355,6 +368,8 @@ public sealed partial class MainWindow : Window
             await _viewModel.DeleteAsync(secondImgVm);
             if (_imageWindow is null) throw new InvalidOperationException("Deleting a different image closed the standalone preview.");
             var standaloneViewer = (ImageDetailView)_imageWindow.Content;
+            if (((Image)standaloneViewer.FindName("OriginalImage")).Source is null)
+                throw new InvalidOperationException("Standalone preview had no image source before delete.");
             await _viewModel.DeleteAsync(firstImgVm);
             if (_imageWindow is not null || ((Image)standaloneViewer.FindName("OriginalImage")).Source is not null)
                 throw new InvalidOperationException("Deleting the previewed image left the standalone window or image source alive.");
@@ -367,6 +382,8 @@ public sealed partial class MainWindow : Window
             var thirdImgVm = _viewModel.Records.Single(r => r.Id == thirdImg.Id);
             OpenImageWindowForTest(thirdImgVm, _viewModel.Store.ResolveFile(thirdImg.ImagePath!), new BitmapImage());
             var clearedViewer = (ImageDetailView)_imageWindow!.Content;
+            if (((Image)clearedViewer.FindName("OriginalImage")).Source is null)
+                throw new InvalidOperationException("Standalone preview had no image source before clear.");
             _viewModel.ConfirmClear = _ => Task.FromResult(true);
             _viewModel.ClearHistoryCommand.Execute(null);
             for (var attempt = 0; (_imageWindow is not null || _viewModel.Records.Count > 0) && attempt < 80; attempt++) await Task.Delay(25);
@@ -461,6 +478,8 @@ public sealed partial class MainWindow : Window
     private void ReleaseWindowResources()
     {
         _exiting = true;
+        _nonClientInput.EnteredMoveSize -= OnEnteredMoveSize;
+        _nonClientInput.ExitedMoveSize -= OnExitedMoveSize;
         _viewModel.HistoryChanged -= OnHistoryChanged;
         LifecycleLog.TryRun("Close image preview", CloseImageWindow);
         LifecycleLog.TryRun("Stop shortcut retry", _shortcutRetry.Stop);

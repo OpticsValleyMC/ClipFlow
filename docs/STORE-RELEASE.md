@@ -2,7 +2,7 @@
 
 本文供发布维护者查阅，介绍商店包身份、构建命令和提交前的检查。
 
-维护者为 OpticsValley，本文对应应用版本 1.3.1.0。正式包面向 Windows 10 / 11 x64，最低版本为 10.0.19041.0。
+维护者为 OpticsValley，本文对应应用版本 1.3.2.0。正式包面向 Windows 10 / 11 x64，最低版本为 10.0.19041.0。
 
 ## 身份与清单
 
@@ -14,7 +14,7 @@
 | Package/Identity/Publisher | `StoreIdentity.json` 中的 `Publisher` |
 | Package/Properties/PublisherDisplayName | `OpticsValley` |
 | DisplayName | `ClipFlow - 剪贴板工具`（与 Partner Center 保留名称一致） |
-| Version | `1.3.1.0` |
+| Version | `1.3.2.0` |
 | TargetDeviceFamily | `Windows.Desktop` |
 | MinVersion | `10.0.19041.0` |
 | MaxVersionTested | `10.0.22621.0`（与目标框架一致，打包工具生成值） |

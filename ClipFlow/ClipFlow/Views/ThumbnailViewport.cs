@@ -1,13 +1,16 @@
 using ClipFlow.Core;
 using ClipFlow.ViewModels;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
 
 namespace ClipFlow.Views;
 
-// A recycled container may change data context without unloading. Track each Image independently.
+// A recycled container may change data context without unloading. Track each stable slot independently
+// and defer thumbnail acquisition/release off the synchronous EffectiveViewportChanged layout pass.
 public static class ThumbnailViewport
 {
+    private const double ReleaseMargin = 96;
+
     public static readonly DependencyProperty EnabledProperty = DependencyProperty.RegisterAttached(
         "Enabled", typeof(bool), typeof(ThumbnailViewport), new PropertyMetadata(false, Changed));
     public static bool GetEnabled(DependencyObject target) => (bool)target.GetValue(EnabledProperty);
@@ -17,51 +20,85 @@ public static class ThumbnailViewport
         "Owner", typeof(object), typeof(ThumbnailViewport), new PropertyMetadata(null));
     private static readonly DependencyProperty OutsideProperty = DependencyProperty.RegisterAttached(
         "Outside", typeof(bool), typeof(ThumbnailViewport), new PropertyMetadata(false));
+    private static readonly DependencyProperty PendingProperty = DependencyProperty.RegisterAttached(
+        "Pending", typeof(bool), typeof(ThumbnailViewport), new PropertyMetadata(false));
 
     private static void Changed(DependencyObject target, DependencyPropertyChangedEventArgs args)
     {
-        if (target is not Image image) return;
+        if (target is not FrameworkElement element) return;
         if (args.NewValue is true)
         {
-            image.Loaded += Loaded;
-            image.Unloaded += Unloaded;
-            image.DataContextChanged += ContextChanged;
-            image.EffectiveViewportChanged += ViewportChanged;
-            Refresh(image);
+            element.Loaded += Loaded;
+            element.Unloaded += Unloaded;
+            element.DataContextChanged += ContextChanged;
+            element.EffectiveViewportChanged += ViewportChanged;
+            ScheduleRefresh(element);
         }
         else
         {
-            image.Loaded -= Loaded;
-            image.Unloaded -= Unloaded;
-            image.DataContextChanged -= ContextChanged;
-            image.EffectiveViewportChanged -= ViewportChanged;
-            Reset(image);
+            element.Loaded -= Loaded;
+            element.Unloaded -= Unloaded;
+            element.DataContextChanged -= ContextChanged;
+            element.EffectiveViewportChanged -= ViewportChanged;
+            Reset(element);
         }
     }
 
-    private static void Loaded(object sender, RoutedEventArgs args) => Refresh((Image)sender);
-    private static void Unloaded(object sender, RoutedEventArgs args) => Reset((Image)sender);
-    private static void Reset(Image image)
+    private static void Loaded(object sender, RoutedEventArgs args) => ScheduleRefresh((FrameworkElement)sender);
+    private static void Unloaded(object sender, RoutedEventArgs args) => Reset((FrameworkElement)sender);
+    private static void Reset(FrameworkElement element)
     {
-        image.ClearValue(OutsideProperty);
-        SetOwner(image, null);
+        element.ClearValue(OutsideProperty);
+        element.ClearValue(PendingProperty);
+        SetOwner(element, null);
     }
-    private static void ContextChanged(FrameworkElement sender, DataContextChangedEventArgs args) => Refresh((Image)sender);
+    private static void ContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        if (sender.GetValue(OwnerProperty) is RecordViewModel previous && !ReferenceEquals(previous, sender.DataContext))
+            SetOwner(sender, null);
+        ScheduleRefresh(sender);
+    }
     private static void ViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
     {
         var viewport = args.EffectiveViewport;
-        sender.SetValue(OutsideProperty, viewport.IsEmpty || viewport.Bottom <= 0 || viewport.Top >= Math.Max(1, sender.ActualHeight));
-        Refresh((Image)sender);
+        var height = Math.Max(1, sender.ActualHeight);
+        var wasOutside = (bool)sender.GetValue(OutsideProperty);
+        // Use hysteresis so subpixel rounding or minor container shifts near viewport edges cannot oscillate.
+        var margin = wasOutside ? 0d : ReleaseMargin;
+        var outside = viewport.IsEmpty || viewport.Bottom <= -margin || viewport.Top >= height + margin;
+        if (outside != wasOutside)
+        {
+            sender.SetValue(OutsideProperty, outside);
+            ScheduleRefresh(sender);
+        }
     }
-    private static void Refresh(Image image) => SetOwner(image,
-        image.IsLoaded && !(bool)image.GetValue(OutsideProperty) && image.DataContext is RecordViewModel { Record.Kind: ContentKind.Image } row
+
+    private static void ScheduleRefresh(FrameworkElement element)
+    {
+        if (!GetEnabled(element) || !element.IsLoaded || (bool)element.GetValue(PendingProperty)) return;
+        if (element.DispatcherQueue is not { } dispatcher) return;
+        element.SetValue(PendingProperty, true);
+        if (!dispatcher.TryEnqueue(DispatcherQueuePriority.Normal, () =>
+        {
+            element.ClearValue(PendingProperty);
+            if (!GetEnabled(element) || !element.IsLoaded) return;
+            Refresh(element);
+        }))
+        {
+            element.ClearValue(PendingProperty);
+        }
+    }
+
+    private static void Refresh(FrameworkElement element) => SetOwner(element,
+        element.IsLoaded && !(bool)element.GetValue(OutsideProperty)
+            && element.DataContext is RecordViewModel { Record.Kind: ContentKind.Image } row
             ? row : null);
 
-    private static void SetOwner(Image image, RecordViewModel? row)
+    private static void SetOwner(FrameworkElement element, RecordViewModel? row)
     {
-        var previous = image.GetValue(OwnerProperty) as RecordViewModel;
+        var previous = element.GetValue(OwnerProperty) as RecordViewModel;
         if (ReferenceEquals(previous, row)) return;
-        image.SetValue(OwnerProperty, row);
+        element.SetValue(OwnerProperty, row);
         previous?.ReleaseThumbnail();
         row?.AcquireThumbnail();
     }

@@ -8,12 +8,12 @@ public enum ContentKind { Text, Image, Files }
 public enum HistoryLayout { Cards, List, Grid }
 public enum ThemeMode { System, Light, Dark }
 public enum BackdropLevel { Solid, Subtle, Standard, Strong }
-public enum FavoriteSortMode { RecentCopy, OldestCopy, Content }
+public enum HistorySortMode { RecentCopy, OldestCopy, Content }
 public enum AppLanguage { System, SimplifiedChinese, TraditionalChinese, English }
 public sealed record AppSettings(ThemeMode Theme = ThemeMode.System, bool RecordingEnabled = true, int HistoryLimit = 500,
-    BackdropLevel Backdrop = BackdropLevel.Strong, FavoriteSortMode FavoriteSort = FavoriteSortMode.RecentCopy,
+    BackdropLevel Backdrop = BackdropLevel.Strong, HistorySortMode FavoriteSort = HistorySortMode.RecentCopy,
     uint HotkeyModifiers = 1, uint HotkeyKey = 0x56, AppLanguage Language = AppLanguage.System,
-    HistoryLayout Layout = HistoryLayout.Cards);
+    HistoryLayout Layout = HistoryLayout.Cards, HistorySortMode RecentSort = HistorySortMode.RecentCopy);
 public sealed record ClipboardRecord(string Id, ContentKind Kind, string? Text, string Hash,
     string? ImagePath, string? ThumbnailPath, int Width, int Height,
     DateTimeOffset CreatedAt, DateTimeOffset CopiedAt, bool IsFavorite, bool IsPinned = false,
@@ -37,7 +37,7 @@ public sealed record HistoryPreview(ClipboardRecord Metadata, string? Text, Uri?
                 Text = null,
                 Formats = keepFormats && record.Kind is ContentKind.Image or ContentKind.Files ? record.Formats : null
             },
-            record.Text is { } text ? TextPages.PreviewAround(text, match) : null,
+            record.Text is { } text ? TextPreview.Create(text, match) : null,
             textComplete && record.Kind == ContentKind.Text ? ClipboardFormats.GetWebLink(record.Text) : null,
             record.Text?.Length ?? 0);
 }
@@ -53,33 +53,35 @@ public sealed record CapturedContent(ContentKind Kind, string? Text, string Hash
 
 public readonly record struct ContentSortRank(int Bucket, int Rank);
 
-public static class FavoriteOrdering
+public static class HistoryOrdering
 {
     public const int ContentSortBucketPrefixLength = 510;
 
-    public static IEnumerable<ClipboardRecord> Apply(IEnumerable<ClipboardRecord> records, FavoriteSortMode mode) =>
+    public static IEnumerable<ClipboardRecord> ApplyToFavorites(IEnumerable<ClipboardRecord> records, HistorySortMode mode) =>
         records.Where(record => record.IsFavorite).OrderBy(record => record,
-            Comparer<ClipboardRecord>.Create((left, right) => Compare(left, right, mode)));
+            Comparer<ClipboardRecord>.Create((left, right) => Compare(
+                left, ContentName(left, left.Text), null, right, ContentName(right, right.Text), null, mode)));
 
-    public static int Compare(ClipboardRecord left, ClipboardRecord right, FavoriteSortMode mode) =>
-        Compare(left, left.Text, null, right, right.Text, null, mode);
-
-    public static int Compare(ClipboardRecord left, string? leftText, ClipboardRecord right, string? rightText, FavoriteSortMode mode) =>
-        Compare(left, leftText, null, right, rightText, null, mode);
+    public static string? ContentName(ClipboardRecord record, string? text) =>
+        record.Kind == ContentKind.Files && record.Formats?.Files is { Count: > 0 } files ? files[0].Name : text?.TrimStart();
 
     public static int Compare(ClipboardRecord left, string? leftText, ContentSortRank? leftRank,
-        ClipboardRecord right, string? rightText, ContentSortRank? rightRank, FavoriteSortMode mode)
+        ClipboardRecord right, string? rightText, ContentSortRank? rightRank, HistorySortMode mode, bool pinnedFirst = true)
     {
-        var pin = right.IsPinned.CompareTo(left.IsPinned);
-        if (pin != 0) return pin;
-        if (mode == FavoriteSortMode.Content)
+        if (pinnedFirst)
+        {
+            var pin = right.IsPinned.CompareTo(left.IsPinned);
+            if (pin != 0) return pin;
+        }
+        else if (mode == HistorySortMode.RecentCopy) return ClipboardRecord.CompareRecent(left, right);
+        if (mode == HistorySortMode.Content)
         {
             var content = leftRank is { } l && rightRank is { } r && l.Bucket == r.Bucket
                 ? l.Rank.CompareTo(r.Rank)
                 : StringComparer.CurrentCultureIgnoreCase.Compare(leftText ?? L("Image"), rightText ?? L("Image"));
             if (content != 0) return content;
         }
-        var time = mode == FavoriteSortMode.OldestCopy ? left.CopiedAt.CompareTo(right.CopiedAt) : right.CopiedAt.CompareTo(left.CopiedAt);
+        var time = mode == HistorySortMode.OldestCopy ? left.CopiedAt.CompareTo(right.CopiedAt) : right.CopiedAt.CompareTo(left.CopiedAt);
         return time != 0 ? time : StringComparer.Ordinal.Compare(left.Id, right.Id);
     }
 

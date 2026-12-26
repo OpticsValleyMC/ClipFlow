@@ -10,6 +10,8 @@ namespace ClipFlow.Views;
 
 public sealed partial class HistoryView : UserControl
 {
+    private const double TileWidthStep = 4;
+    private const double MinimumTileWidth = 228; // Date, four favorite actions and spacing.
     private MainViewModel? _owner;
     private readonly ListWheelScroll _listWheel;
     private readonly ListWheelScroll _gridWheel;
@@ -33,6 +35,7 @@ public sealed partial class HistoryView : UserControl
             }
 
             _owner = next;
+            ClearHistoryItem.DataContext = _owner;
             _layout = null;
             if (_owner is not null)
             {
@@ -101,17 +104,51 @@ public sealed partial class HistoryView : UserControl
         ApplyLayout();
     }
 
-    private void HistoryGrid_Loaded(object sender, RoutedEventArgs e) => SizeTiles();
-    private void HistoryGrid_SizeChanged(object sender, SizeChangedEventArgs e) => SizeTiles();
-
-    private void SizeTiles()
+    internal void BeginGridResize()
     {
-        if (HistoryGrid.ItemsPanelRoot is not ItemsWrapGrid panel || HistoryGrid.ActualWidth <= 0) return;
-        var horizontalPadding = HistoryGrid.Padding.Left + HistoryGrid.Padding.Right;
-        var width = Math.Max(1, HistoryGrid.ActualWidth - horizontalPadding);
-        var columns = Math.Clamp((int)(width / 174), 1, 3);
-        panel.MaximumRowsOrColumns = columns;
-        panel.ItemWidth = Math.Floor(width / columns);
+        if (_layout != HistoryLayout.Grid || HistoryGrid.ActualWidth <= 0) return;
+        // Keep the virtualizing viewport stable throughout the native sizing loop.
+        // Even with fixed tile widths, changing the viewport can recycle whole rows.
+        HistoryGrid.Width = HistoryGrid.ActualWidth;
+        HistoryGrid.Height = HistoryGrid.ActualHeight;
+        HistoryGrid.HorizontalAlignment = HorizontalAlignment.Left;
+        HistoryGrid.VerticalAlignment = VerticalAlignment.Top;
+    }
+
+    internal void EndGridResize()
+    {
+        if (double.IsNaN(HistoryGrid.Width)) return;
+        HistoryGrid.ClearValue(WidthProperty);
+        HistoryGrid.ClearValue(HeightProperty);
+        HistoryGrid.ClearValue(HorizontalAlignmentProperty);
+        HistoryGrid.ClearValue(VerticalAlignmentProperty);
+        InvalidateMeasure();
+    }
+
+    protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size availableSize)
+    {
+        // The negative grid margin cancels the scrollbar gutter. Size the cells before
+        // measuring children so a shrinking window never lays out at the previous width.
+        var width = availableSize.Width;
+        if (_layout == HistoryLayout.Grid && double.IsNaN(HistoryGrid.Width)
+            && double.IsFinite(width) && width >= TileWidthStep && XamlRoot is { } root)
+        {
+            // The first measure after switching from the list creates the virtualizing panel.
+            if (HistoryGrid.ItemsPanelRoot is null) base.MeasureOverride(availableSize);
+            if (HistoryGrid.ItemsPanelRoot is ItemsWrapGrid panel)
+                SizeTiles(panel, width, root.RasterizationScale);
+        }
+        return base.MeasureOverride(availableSize);
+    }
+
+    private static void SizeTiles(ItemsWrapGrid panel, double width, double scale)
+    {
+        var columns = Math.Max(1, (int)(width / MinimumTileWidth));
+        // Four-DIP steps align to whole pixels at 100/125/150/175% and let adjacent
+        // drag positions reuse the same item measurements. Round down at custom scales too.
+        var cell = Math.Floor(width / columns / TileWidthStep) * TileWidthStep;
+        var itemWidth = Math.Floor(cell * scale) / scale;
+        if (panel.ItemWidth != itemWidth) panel.ItemWidth = itemWidth;
     }
 
     private void RecordsChanged(object? sender, NotifyCollectionChangedEventArgs args)

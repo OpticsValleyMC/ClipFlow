@@ -14,14 +14,15 @@ public abstract class ObservableObject : INotifyPropertyChanged
         field = value; Raise(name); return true;
     }
 }
-public sealed class AsyncCommand(Func<Task> action, Action<Exception> error) : ICommand
+public sealed class AsyncCommand(Func<Task> action, Action<Exception> error, Func<bool>? canExecute = null) : ICommand
 {
     private bool _running;
     public event EventHandler? CanExecuteChanged;
-    public bool CanExecute(object? parameter) => !_running;
+    public bool CanExecute(object? parameter) => !_running && (canExecute?.Invoke() ?? true);
+    public void NotifyCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
     public async void Execute(object? parameter)
     {
-        if (_running) return;
+        if (!CanExecute(parameter)) return;
         _running = true; CanExecuteChanged?.Invoke(this, EventArgs.Empty);
         try { await action(); } catch (Exception ex) { error(ex); }
         finally { _running = false; CanExecuteChanged?.Invoke(this, EventArgs.Empty); }

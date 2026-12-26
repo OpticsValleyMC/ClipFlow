@@ -303,7 +303,15 @@ public sealed class HistoryStore : IDisposable
             }
             // Determine completeness before dropping a partial character that could end a URL.
             var prefix = (byte[]?)row[2];
-            row[2] = prefix is null ? null : DecodePreview(prefix);
+            var decoded = prefix is null ? null : DecodePreview(prefix);
+            if (prefix is { Length: > PreviewBytes } && string.IsNullOrWhiteSpace(decoded))
+            {
+                // Indentation consumed the entire quick-view prefix. Let SQLite find
+                // the first visible characters without loading the full string here.
+                if (ReadPreviewById(db, (string)row[0]!) is { } preview) items.Add(preview);
+                continue;
+            }
+            row[2] = decoded;
             items.Add(HistoryPreview.FromRecord(Record(row), textComplete: prefix is null || prefix.Length <= PreviewBytes));
         }
         var next = rows.Count > HistoryPage.Size ? HistoryCursor.FromRecord(items[^1].Metadata) : null;
@@ -540,12 +548,14 @@ public sealed class HistoryStore : IDisposable
         var enabled = !values.TryGetValue("recording", out var e) || e != "False";
         var limit = ParseHistoryLimit(values.GetValueOrDefault("limit"));
         var backdrop = values.TryGetValue("backdrop", out var b) && Enum.TryParse<BackdropLevel>(b, out var level) && Enum.IsDefined(level) ? level : BackdropLevel.Strong;
-        var sort = values.TryGetValue("favorite_sort", out var f) && Enum.TryParse<FavoriteSortMode>(f, out var order) && Enum.IsDefined(order) ? order : FavoriteSortMode.RecentCopy;
+        HistorySortMode ReadSort(string key) =>
+            Enum.TryParse<HistorySortMode>(values.GetValueOrDefault(key), out var order) && Enum.IsDefined(order)
+                ? order : HistorySortMode.RecentCopy;
         var modifiers = values.TryGetValue("hotkey_modifiers", out var hm) && uint.TryParse(hm, out var m) && m is > 0 and <= 7 ? m : 1u;
         var key = values.TryGetValue("hotkey_key", out var hk) && uint.TryParse(hk, out var k) && (k is >= 0x30 and <= 0x39 or >= 0x41 and <= 0x5A or >= 0x70 and <= 0x7A) ? k : 0x56u;
         var language = ParseLanguage(values.GetValueOrDefault("language"));
         var layout = Enum.TryParse<HistoryLayout>(values.GetValueOrDefault("layout"), out var view) && Enum.IsDefined(view) ? view : HistoryLayout.Cards;
-        return new AppSettings(theme, enabled, limit, backdrop, sort, modifiers, key, language, layout);
+        return new AppSettings(theme, enabled, limit, backdrop, ReadSort("favorite_sort"), modifiers, key, language, layout, ReadSort("recent_sort"));
     });
     private static int ParseHistoryLimit(string? value) =>
         int.TryParse(value, out var limit) ? Math.Clamp(limit, 10, 10000) : 500;
@@ -559,7 +569,7 @@ public sealed class HistoryStore : IDisposable
             var previousLimit = ParseHistoryLimit(db.Query("SELECT value FROM settings WHERE key='limit'").SingleOrDefault()?[0] as string);
             db.Execute("INSERT INTO settings(key,value) VALUES('hotkey_modifiers',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", settings.HotkeyModifiers.ToString());
             db.Execute("INSERT INTO settings(key,value) VALUES('hotkey_key',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", settings.HotkeyKey.ToString());
-            foreach (var pair in new[] { ("theme", settings.Theme.ToString()), ("recording", settings.RecordingEnabled.ToString()), ("limit", limit.ToString()), ("backdrop", settings.Backdrop.ToString()), ("favorite_sort", settings.FavoriteSort.ToString()), ("language", settings.Language.ToString()), ("layout", settings.Layout.ToString()) })
+            foreach (var pair in new[] { ("theme", settings.Theme.ToString()), ("recording", settings.RecordingEnabled.ToString()), ("limit", limit.ToString()), ("backdrop", settings.Backdrop.ToString()), ("favorite_sort", settings.FavoriteSort.ToString()), ("recent_sort", settings.RecentSort.ToString()), ("language", settings.Language.ToString()), ("layout", settings.Layout.ToString()) })
                 db.Execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", pair.Item1, pair.Item2);
             if (enforceHistoryLimit || limit != previousLimit) removed = Prune(db, limit);
         });

@@ -1,5 +1,6 @@
 using static ClipFlow.Core.LocalizedStrings;
 using ClipFlow.Core;
+using System.Buffers.Binary;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 
@@ -10,6 +11,20 @@ internal sealed record ClipboardCapture(CapturedContent Content, Func<Cancellati
 public sealed class ImageService
 {
     public const int ThumbnailMaxEdge = 1024;
+
+    // Stored originals and thumbnails are PNGs. Read only the signature and IHDR dimensions.
+    internal static (int Width, int Height) ReadPngDimensions(string path)
+    {
+        using var file = File.OpenRead(path);
+        Span<byte> header = stackalloc byte[24];
+        file.ReadExactly(header);
+        ReadOnlySpan<byte> prefix = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];
+        var width = BinaryPrimitives.ReadInt32BigEndian(header[16..]);
+        var height = BinaryPrimitives.ReadInt32BigEndian(header[20..]);
+        if (!header.StartsWith(prefix) || width <= 0 || height <= 0) throw new InvalidDataException();
+        return (width, height);
+    }
+
     public const ulong MaxFileBytes = 896UL * 1024 * 1024;
     public const ulong MaxPixels = 210_000_000;
     internal static bool ValidDimensions(uint width, uint height) =>

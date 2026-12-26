@@ -44,7 +44,6 @@
     <data name="CopyItem" xml:space="preserve"><value>複製記錄</value></data>
     <data name="CopyToPopulate" xml:space="preserve"><value>複製的文字或圖片會顯示在這裡</value></data>
     <data name="CountFormat" xml:space="preserve"><value>{0:N0} 筆記錄</value></data>
-    <data name="CurrentTextPage" xml:space="preserve"><value>完整文字，目前頁面</value></data>
     <data name="Dark" xml:space="preserve"><value>深色</value></data>
     <data name="DatabaseRecoveryHelp" xml:space="preserve"><value>資料庫初始化失敗時，建議先備份本機資料資料夾。也可在確認後清除所有資料，還原為空白資料庫。</value></data>
     <data name="DataManagement" xml:space="preserve"><value>資料管理</value></data>
@@ -69,7 +68,7 @@
     <data name="FavoriteRecords" xml:space="preserve"><value>收藏的記錄</value></data>
     <data name="Favorites" xml:space="preserve"><value>收藏夾</value></data>
     <data name="FavoritesOnly" xml:space="preserve"><value>只顯示收藏</value></data>
-    <data name="FavoriteSort" xml:space="preserve"><value>收藏排序</value></data>
+    <data name="HistorySort" xml:space="preserve"><value>排序方式</value></data>
     <data name="FavoritesSubtitle" xml:space="preserve"><value>收藏常用的剪貼簿內容</value></data>
     <data name="FirstCopyHelp" xml:space="preserve"><value>在其他應用程式中複製文字或圖片，ClipFlow 會在執行時儲存。</value></data>
     <data name="FirstFavorite" xml:space="preserve"><value>收藏第一筆記錄</value></data>
@@ -109,12 +108,11 @@
     <data name="MinimizeWindow" xml:space="preserve"><value>最小化視窗</value></data>
     <data name="MoreActions" xml:space="preserve"><value>更多操作</value></data>
     <data name="MoreItemActions" xml:space="preserve"><value>更多記錄操作</value></data>
-    <data name="NewestFirst" xml:space="preserve"><value>最近複製優先</value></data>
-    <data name="NextPage" xml:space="preserve"><value>下一頁</value></data>
+    <data name="NewestFirst" xml:space="preserve"><value>最新複製</value></data>
     <data name="NoClipboardItems" xml:space="preserve"><value>目前沒有剪貼簿記錄</value></data>
     <data name="NoFavorites" xml:space="preserve"><value>目前沒有收藏記錄</value></data>
     <data name="NoMatches" xml:space="preserve"><value>找不到相符的內容</value></data>
-    <data name="OldestFirst" xml:space="preserve"><value>最早複製優先</value></data>
+    <data name="OldestFirst" xml:space="preserve"><value>最早複製</value></data>
     <data name="OpenClipFlow" xml:space="preserve"><value>開啟 ClipFlow</value></data>
     <data name="OperationFailedStorage" xml:space="preserve"><value>操作未完成，請重試。既有資料庫會保留。請檢查本機資料夾的存取權限和可用空間。</value></data>
     <data name="AppStartupFailed" xml:space="preserve"><value>ClipFlow 啟動失敗。請重新開啟應用程式。</value></data>
@@ -127,7 +125,6 @@
     <data name="PinFavorite" xml:space="preserve"><value>釘選收藏</value></data>
     <data name="Pinned" xml:space="preserve"><value>已釘選</value></data>
     <data name="PreparingHistory" xml:space="preserve"><value>正在準備本機記錄</value></data>
-    <data name="PreviousPage" xml:space="preserve"><value>上一頁</value></data>
     <data name="ReadingStartup" xml:space="preserve"><value>正在讀取 Windows 啟動設定…</value></data>
     <data name="Recent" xml:space="preserve"><value>最近記錄</value></data>
     <data name="RecentSubtitle" xml:space="preserve"><value>查看最近複製的內容</value></data>
@@ -157,7 +154,7 @@
     <data name="Shortcuts" xml:space="preserve"><value>快捷操作</value></data>
     <data name="ShortcutUnavailable" xml:space="preserve"><value>這個快速鍵已被使用或無法使用，請更換組合。</value></data>
     <data name="SolidBackground" xml:space="preserve"><value>純色（關閉材質）</value></data>
-    <data name="SortByContent" xml:space="preserve"><value>依內容名稱排序</value></data>
+    <data name="SortByContent" xml:space="preserve"><value>依內容 A–Z</value></data>
     <data name="StandardMica" xml:space="preserve"><value>雲母 · 標準</value></data>
     <data name="StandardPasteShortcut" xml:space="preserve"><value>Ctrl + V 用於貼上，請選擇其他快速鍵。</value></data>
     <data name="StartByCopying" xml:space="preserve"><value>從複製內容開始</value></data>
@@ -173,8 +170,7 @@
     <data name="SubtleMica" xml:space="preserve"><value>雲母 · 柔和</value></data>
     <data name="Text" xml:space="preserve"><value>文字</value></data>
     <data name="TextLengthFormat" xml:space="preserve"><value>共 {0:N0} 個字元</value></data>
-    <data name="TextPagedHelp" xml:space="preserve"><value> · 分頁瀏覽，複製按鈕會複製全部原文</value></data>
-    <data name="TextPageFormat" xml:space="preserve"><value>第 {0} / {1} 頁</value></data>
+    <data name="WhitespaceText" xml:space="preserve"><value>空白文字</value></data>
     <data name="TextScrollHelp" xml:space="preserve"><value> · 可捲動檢視與選取文字</value></data>
     <data name="TextTooLong" xml:space="preserve"><value>文字超過 200 萬個字元，已略過。</value></data>
     <data name="ThemeHelp" xml:space="preserve"><value>選擇偏好的明暗外觀</value></data>

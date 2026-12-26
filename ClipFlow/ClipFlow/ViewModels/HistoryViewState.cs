@@ -20,8 +20,7 @@ internal sealed class HistoryViewState
         this.owner = owner;
         _index = new(item => item.Record,
             record => new RecordViewModel(record, owner), (item, record) => item.Update(record),
-            item => item.ToHistoryPreview(), item => item.SortText,
-            item => _contentSortRanks.TryGetValue(item.Id, out var rank) ? rank : null);
+            item => item.ToHistoryPreview());
     }
 
     public ObservableCollection<RecordViewModel> Records => _visible;
@@ -101,10 +100,10 @@ internal sealed class HistoryViewState
         var preview = change.Preview ?? (change.Updated is { } updated ? HistoryPreview.FromRecord(updated, keepFormats: true) : null);
         if (preview is null)
         {
-            if (removedRanked && owner.Settings.FavoriteSort == FavoriteSortMode.Content)
+            if (removedRanked)
             {
                 var ranksChanged = await RefreshContentSortRanksAsync();
-                if (ranksChanged && owner.IsFavoritesPage) UpdateVisibleRecords();
+                if (ranksChanged && owner.SortMode == HistorySortMode.Content) UpdateVisibleRecords();
             }
             return;
         }
@@ -122,14 +121,14 @@ internal sealed class HistoryViewState
         {
             var match = HistorySearch.Match(change.Updated, AppliedSearch);
             if (match < 0) _matches.Remove(record.Id);
-            else _matches[record.Id] = TextPages.PreviewAround(fullText, match);
+            else _matches[record.Id] = TextPreview.Create(fullText, match);
         }
         var item = _index.Upsert(preview, p => new RecordViewModel(p, owner), (current, p) => current.Update(p));
-        if (owner.Settings.FavoriteSort == FavoriteSortMode.Content
-            && (removedRanked || item.Record.IsFavorite || _contentSortRanks.ContainsKey(item.Id)))
+        if (removedRanked || _contentSortRanks.ContainsKey(item.Id)
+            || (NeedsContentRank(item) && item.ContentSortBucketKey is not null))
         {
             var ranksChanged = await RefreshContentSortRanksAsync();
-            if (ranksChanged && owner.IsFavoritesPage)
+            if (ranksChanged && owner.SortMode == HistorySortMode.Content)
             {
                 UpdateVisibleRecords();
                 return;
@@ -138,7 +137,7 @@ internal sealed class HistoryViewState
         if (!MatchesFilter(item)) { Records.Remove(item); return; }
 
         var from = Records.IndexOf(item);
-        var index = _index.InsertionIndex(Records, item, owner.IsFavoritesPage ? owner.Settings.FavoriteSort : null, from);
+        var index = _index.InsertionIndex(Records, item, CompareVisible, from);
         if (from < 0) Records.Insert(index, item);
         else if (from != index) Records.Move(from, index);
     }
@@ -206,7 +205,7 @@ internal sealed class HistoryViewState
     {
         CancelSortRefresh();
         await RefreshContentSortRanksAsync();
-        if (owner.IsFavoritesPage) Filter();
+        Filter();
     }
 
     public async Task RefreshLanguageAsync()
@@ -214,7 +213,7 @@ internal sealed class HistoryViewState
         foreach (var item in _index.Items) item.RefreshLanguage();
         CancelSortRefresh();
         await RefreshContentSortRanksAsync();
-        if (owner.IsFavoritesPage && owner.Settings.FavoriteSort == FavoriteSortMode.Content) Filter();
+        if (owner.SortMode == HistorySortMode.Content) Filter();
     }
 
     private void ApplySearch(string query, Dictionary<string, string> matches)
@@ -229,16 +228,26 @@ internal sealed class HistoryViewState
     private void UpdateVisibleRecords()
     {
         var filtered = _index.Items.Where(MatchesFilter).ToList();
-        if (owner.IsFavoritesPage)
-            filtered.Sort((left, right) => FavoriteOrdering.Compare(
-                left.Record, left.SortText, RankOf(left),
-                right.Record, right.SortText, RankOf(right),
-                owner.Settings.FavoriteSort));
+        if (owner.IsFavoritesPage || owner.SortMode != HistorySortMode.RecentCopy)
+            filtered.Sort(CompareVisible);
         _visible.ReplaceWith(filtered);
         owner.RefreshHistorySummary();
-        if (owner.IsFavoritesPage && HasMissingContentSortRanks())
+        if (owner.SortMode == HistorySortMode.Content && HasMissingContentSortRanks())
             ScheduleContentSortRefresh();
     }
+
+    private int CompareVisible(RecordViewModel left, RecordViewModel right)
+    {
+        var sort = owner.SortMode;
+        var content = sort == HistorySortMode.Content;
+        return HistoryOrdering.Compare(
+            left.Record, content ? left.SortText : null, content ? RankOf(left) : null,
+            right.Record, content ? right.SortText : null, content ? RankOf(right) : null,
+            sort, pinnedFirst: owner.IsFavoritesPage);
+    }
+
+    private bool NeedsContentRank(RecordViewModel item) => owner.Settings.RecentSort == HistorySortMode.Content
+        || (item.Record.IsFavorite && owner.Settings.FavoriteSort == HistorySortMode.Content);
 
     private ContentSortRank? RankOf(RecordViewModel item) =>
         _contentSortRanks.TryGetValue(item.Id, out var rank) ? rank : null;
@@ -248,7 +257,7 @@ internal sealed class HistoryViewState
         var groups = new Dictionary<string, List<RecordViewModel>>(StringComparer.CurrentCultureIgnoreCase);
         foreach (var item in _index.Items)
         {
-            if (!item.Record.IsFavorite || item.ContentSortBucketKey is not { } key) continue;
+            if (!NeedsContentRank(item) || item.ContentSortBucketKey is not { } key) continue;
             if (!groups.TryGetValue(key, out var group)) groups[key] = group = [];
             group.Add(item);
         }
@@ -261,7 +270,6 @@ internal sealed class HistoryViewState
 
     private bool HasMissingContentSortRanks()
     {
-        if (owner.Settings.FavoriteSort != FavoriteSortMode.Content) return false;
         foreach (var bucket in CollectContentSortBuckets())
         {
             if (!_contentSortRanks.TryGetValue(bucket[0].Id, out var first)) return true;
@@ -284,7 +292,7 @@ internal sealed class HistoryViewState
         try
         {
             var changed = await RefreshContentSortRanksAsync(token);
-            if (!token.IsCancellationRequested && changed && owner.IsFavoritesPage)
+            if (!token.IsCancellationRequested && changed && owner.SortMode == HistorySortMode.Content)
                 UpdateVisibleRecords();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -293,7 +301,7 @@ internal sealed class HistoryViewState
 
     private async Task<bool> RefreshContentSortRanksAsync(CancellationToken token = default)
     {
-        if (owner.Settings.FavoriteSort != FavoriteSortMode.Content)
+        if (owner.Settings.FavoriteSort != HistorySortMode.Content && owner.Settings.RecentSort != HistorySortMode.Content)
         {
             var hadRanks = _contentSortRanks.Count > 0;
             _contentSortRanks.Clear();
@@ -324,14 +332,14 @@ internal sealed class HistoryViewState
             foreach (var item in bucket)
             {
                 var fullText = item.IsSortTextTruncated && texts.TryGetValue(item.Id, out var loaded) && loaded is not null
-                    ? loaded
+                    ? loaded.TrimStart()
                     : item.SortText ?? "";
                 entries.Add((item.Id, fullText));
             }
             resolvedBuckets.Add(entries);
         }
 
-        var next = FavoriteOrdering.BuildContentSortRanks(resolvedBuckets);
+        var next = HistoryOrdering.BuildContentSortRanks(resolvedBuckets);
         var changed = !RanksEqual(_contentSortRanks, next);
         _contentSortRanks = next;
         return changed;

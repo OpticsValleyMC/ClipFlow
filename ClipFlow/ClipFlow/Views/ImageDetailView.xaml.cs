@@ -62,6 +62,7 @@ public sealed partial class ImageDetailView : UserControl
         {
             ViewerLayout.RowSpacing = 0;
             PreviewHeading.Visibility = PreviewToolbar.Visibility = Visibility.Collapsed;
+            OriginalImage.Source = bitmap;
         }
         else ClearValue(BackgroundProperty);
         if (item.Record.Width > 0 && item.Record.Height > 0)
@@ -252,6 +253,7 @@ public sealed partial class ImageDetailView : UserControl
             const int edge = 6144;
             if (Math.Max(width, height) > edge)
             {
+                bitmap.DecodePixelType = DecodePixelType.Physical;
                 if (width >= height) bitmap.DecodePixelWidth = edge;
                 else bitmap.DecodePixelHeight = edge;
             }

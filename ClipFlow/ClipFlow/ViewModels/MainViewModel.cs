@@ -90,6 +90,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             Set(ref _ready, value); Raise(nameof(RetryVisibility));
             RaiseRecordingStatus(); Raise(nameof(CanClearHistory));
+            ClearHistoryCommand.NotifyCanExecuteChanged();
             Raise(nameof(CanChangeLanguage));
         }
     }
@@ -135,15 +136,23 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         get => (int)Settings.Backdrop;
         set { if (Enum.IsDefined((BackdropLevel)value)) _ = UpdateSettingsAsync(settings => settings with { Backdrop = (BackdropLevel)value }, nameof(BackdropIndex)); }
     }
-    public int FavoriteSortIndex
+    internal HistorySortMode SortMode => IsFavoritesPage ? Settings.FavoriteSort : Settings.RecentSort;
+    public int SortIndex
     {
-        get => (int)Settings.FavoriteSort;
-        set { if (Enum.IsDefined((FavoriteSortMode)value)) _ = UpdateSettingsAsync(settings => settings with { FavoriteSort = (FavoriteSortMode)value }, nameof(FavoriteSortIndex)); }
+        get => (int)SortMode;
+        set
+        {
+            var sort = (HistorySortMode)value;
+            if (!Enum.IsDefined(sort)) return;
+            var favorites = IsFavoritesPage;
+            _ = UpdateSettingsAsync(settings => favorites
+                ? settings with { FavoriteSort = sort }
+                : settings with { RecentSort = sort }, nameof(SortIndex));
+        }
     }
     private bool _changingLanguage;
     public int LanguageIndex => (int)Settings.Language;
     public bool CanChangeLanguage => IsReady && !_changingLanguage;
-    public Visibility FavoritesVisibility => _page == "favorites" ? Visibility.Visible : Visibility.Collapsed;
     public bool IsFavoritesPage => _page == "favorites";
     public bool RecordingEnabled
     {
@@ -174,7 +183,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _monitor = new ClipboardHistoryMonitor(dispatcher, _session, () => IsReady, ApplyHistoryChangeAsync,
             ReportError, message => Notice?.Invoke(message, false));
         ToggleRecordingCommand = new AsyncCommand(() => SetRecordingAsync(!RecordingEnabled), ReportError);
-        ClearHistoryCommand = new AsyncCommand(() => ClearAsync(false), ReportError);
+        ClearHistoryCommand = new AsyncCommand(() => ClearAsync(false), ReportError, () => CanClearHistory);
         ClearDataCommand = new AsyncCommand(() => ClearAsync(true), ReportError);
         RetryCommand = new AsyncCommand(InitializeAsync, ReportError);
     }
@@ -207,7 +216,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public void Navigate(string page)
     {
         _page = page is "favorites" or "settings" ? page : "recent"; _typeFilter = 0; _search = "";
-        foreach (var property in new[] { nameof(PageTitle), nameof(HistoryVisibility), nameof(SettingsVisibility), nameof(ClearHistoryVisibility), nameof(SearchPlaceholder), nameof(Search), nameof(TypeFilter), nameof(FavoritesVisibility) }) Raise(property);
+        foreach (var property in new[] { nameof(PageTitle), nameof(HistoryVisibility), nameof(SettingsVisibility), nameof(ClearHistoryVisibility), nameof(SearchPlaceholder), nameof(Search), nameof(TypeFilter), nameof(SortIndex) }) Raise(property);
         Filter();
         Raise(nameof(IsFavoritesPage));
     }
@@ -234,6 +243,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         Raise(nameof(EmptyVisibility)); Raise(nameof(EmptyTitle)); Raise(nameof(EmptyDescription)); Raise(nameof(CountLabel));
         Raise(nameof(CanClearHistory));
+        ClearHistoryCommand.NotifyCanExecuteChanged();
     }
     private (long Generation, CancellationTokenSource Scope) BeginCopyRequest()
     {
@@ -566,7 +576,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         _monitor.SetEnabled(_session.EffectiveRecordingEnabled);
         SettingsChanged();
-        if (Settings.FavoriteSort != previous.FavoriteSort) await _history.RefreshContentSortAsync();
+        if (Settings.FavoriteSort != previous.FavoriteSort || Settings.RecentSort != previous.RecentSort)
+            await _history.RefreshContentSortAsync();
         await ApplyHistoryChangeAsync(change);
         _monitor.ReportPendingCleanup();
     }
@@ -574,7 +585,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private void SettingsChanged()
     {
         Raise(nameof(ShortcutLabel));
-        foreach (var name in new[] { nameof(ThemeIndex), nameof(BackdropIndex), nameof(FavoriteSortIndex), nameof(LanguageIndex), nameof(HistoryLimit), nameof(HistoryLimitValue), nameof(Layout) }) Raise(name);
+        foreach (var name in new[] { nameof(ThemeIndex), nameof(BackdropIndex), nameof(SortIndex), nameof(LanguageIndex), nameof(HistoryLimit), nameof(HistoryLimitValue), nameof(Layout) }) Raise(name);
         RaiseRecordingStatus();
         AppearanceChanged?.Invoke(Settings);
     }

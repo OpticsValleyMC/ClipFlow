@@ -411,8 +411,16 @@ internal sealed class TrayService : IDisposable
     internal void RequestStartupToggleForTest() => PostMessage(_window, 0x111, new UIntPtr(ToggleStartupCommand), IntPtr.Zero);
     internal void RecreateForTest()
     {
-        var data = Data(); Shell_NotifyIcon(2, ref data);
+        var data = Data();
+        if (!Shell_NotifyIcon(2, ref data) || HasShellIcon())
+            throw new InvalidOperationException("Could not remove the shell tray icon before testing taskbar recreation.");
         PostMessage(_window, _taskbarCreated, UIntPtr.Zero, IntPtr.Zero);
+    }
+    internal string[] FluentMenuLabelsForTest()
+    {
+        var menu = _fluentMenu ?? throw new InvalidOperationException("标准托盘菜单尚未初始化。");
+        menu.UpdateItems(_recordingState(), _startupState());
+        return menu.MenuLabelsForTest;
     }
     internal string[] MenuLabelsForTest()
     {

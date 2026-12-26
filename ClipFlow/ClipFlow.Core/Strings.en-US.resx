@@ -44,7 +44,6 @@
     <data name="CopyItem" xml:space="preserve"><value>Copy item</value></data>
     <data name="CopyToPopulate" xml:space="preserve"><value>Text and images you copy appear here.</value></data>
     <data name="CountFormat" xml:space="preserve"><value>Items: {0:N0}</value></data>
-    <data name="CurrentTextPage" xml:space="preserve"><value>Full text, current page</value></data>
     <data name="Dark" xml:space="preserve"><value>Dark</value></data>
     <data name="DatabaseRecoveryHelp" xml:space="preserve"><value>If the database fails to initialize, back up the local data folder first. You can confirm clearing all data to start with an empty database.</value></data>
     <data name="DataManagement" xml:space="preserve"><value>Manage data</value></data>
@@ -69,7 +68,7 @@
     <data name="FavoriteRecords" xml:space="preserve"><value>Favorite items</value></data>
     <data name="Favorites" xml:space="preserve"><value>Favorites</value></data>
     <data name="FavoritesOnly" xml:space="preserve"><value>Show favorites only</value></data>
-    <data name="FavoriteSort" xml:space="preserve"><value>Sort favorites</value></data>
+    <data name="HistorySort" xml:space="preserve"><value>Sort by</value></data>
     <data name="FavoritesSubtitle" xml:space="preserve"><value>Keep frequently used clipboard items handy.</value></data>
     <data name="FirstCopyHelp" xml:space="preserve"><value>Copy text or images in another app while ClipFlow is running to save them here.</value></data>
     <data name="FirstFavorite" xml:space="preserve"><value>Save your first favorite</value></data>
@@ -109,12 +108,11 @@
     <data name="MinimizeWindow" xml:space="preserve"><value>Minimize window</value></data>
     <data name="MoreActions" xml:space="preserve"><value>More actions</value></data>
     <data name="MoreItemActions" xml:space="preserve"><value>More actions for this item</value></data>
-    <data name="NewestFirst" xml:space="preserve"><value>Newest copied first</value></data>
-    <data name="NextPage" xml:space="preserve"><value>Next page</value></data>
+    <data name="NewestFirst" xml:space="preserve"><value>Newest first</value></data>
     <data name="NoClipboardItems" xml:space="preserve"><value>No clipboard items yet</value></data>
     <data name="NoFavorites" xml:space="preserve"><value>No favorites yet</value></data>
     <data name="NoMatches" xml:space="preserve"><value>No matching items</value></data>
-    <data name="OldestFirst" xml:space="preserve"><value>Oldest copied first</value></data>
+    <data name="OldestFirst" xml:space="preserve"><value>Oldest first</value></data>
     <data name="OpenClipFlow" xml:space="preserve"><value>Open ClipFlow</value></data>
     <data name="OperationFailedStorage" xml:space="preserve"><value>The operation failed. Your database was kept. Check permissions and available storage, then try again.</value></data>
     <data name="AppStartupFailed" xml:space="preserve"><value>ClipFlow could not start. Please reopen the app.</value></data>
@@ -127,7 +125,6 @@
     <data name="PinFavorite" xml:space="preserve"><value>Pin favorite</value></data>
     <data name="Pinned" xml:space="preserve"><value>Pinned</value></data>
     <data name="PreparingHistory" xml:space="preserve"><value>Preparing local history</value></data>
-    <data name="PreviousPage" xml:space="preserve"><value>Previous page</value></data>
     <data name="ReadingStartup" xml:space="preserve"><value>Reading Windows startup settings…</value></data>
     <data name="Recent" xml:space="preserve"><value>Recent</value></data>
     <data name="RecentSubtitle" xml:space="preserve"><value>Find recently copied items.</value></data>
@@ -157,7 +154,7 @@
     <data name="Shortcuts" xml:space="preserve"><value>Shortcuts</value></data>
     <data name="ShortcutUnavailable" xml:space="preserve"><value>That shortcut is taken or unavailable. Choose another combination.</value></data>
     <data name="SolidBackground" xml:space="preserve"><value>Solid color</value></data>
-    <data name="SortByContent" xml:space="preserve"><value>By content name</value></data>
+    <data name="SortByContent" xml:space="preserve"><value>Content A–Z</value></data>
     <data name="StandardMica" xml:space="preserve"><value>Mica · Standard</value></data>
     <data name="StandardPasteShortcut" xml:space="preserve"><value>Ctrl + V is used for paste. Choose a different shortcut.</value></data>
     <data name="StartByCopying" xml:space="preserve"><value>Start by copying something</value></data>
@@ -173,8 +170,7 @@
     <data name="SubtleMica" xml:space="preserve"><value>Mica · Subtle</value></data>
     <data name="Text" xml:space="preserve"><value>Text</value></data>
     <data name="TextLengthFormat" xml:space="preserve"><value>{0:N0} characters</value></data>
-    <data name="TextPagedHelp" xml:space="preserve"><value> · Copy includes all pages</value></data>
-    <data name="TextPageFormat" xml:space="preserve"><value>Page {0} of {1}</value></data>
+    <data name="WhitespaceText" xml:space="preserve"><value>Whitespace only</value></data>
     <data name="TextScrollHelp" xml:space="preserve"><value> · Scroll to view and select text</value></data>
     <data name="TextTooLong" xml:space="preserve"><value>Skipped text longer than 2 million characters.</value></data>
     <data name="ThemeHelp" xml:space="preserve"><value>Choose how ClipFlow looks.</value></data>

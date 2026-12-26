@@ -28,7 +28,8 @@ internal sealed class TrayMenuWindow : Window
     private TaskCompletionSource? _popupClosed;
     private TaskCompletionSource? _popupOpened;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _hideTimer;
-    private bool _disposed, _open, _popupOpen, _closing, _standardMenu, _shutdown, _commandInvoked;
+    private volatile bool _disposed, _open, _popupOpen, _standardMenu;
+    private bool _closing, _shutdown, _commandInvoked;
     internal IntPtr NativeHandle { get; }
     internal bool IsMenuOpen => !_disposed && _open && _popupOpen;
     internal bool HasForeground
@@ -422,6 +423,7 @@ internal sealed class TrayMenuWindow : Window
         }
         return (center.X, center.Y, popups[0]);
     }
+    internal string[] MenuLabelsForTest => _menu.Items.OfType<MenuFlyoutItem>().Select(item => item.Text).ToArray();
     internal bool UsesStandardMenu => IsMenuOpen && _standardMenu;
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
