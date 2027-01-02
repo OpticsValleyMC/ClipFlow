@@ -62,6 +62,8 @@ nuget.config
 *.sqlite
 *.sqlite3
 **/images/
+!docs/images/
+!docs/images/*.png
 **/integration-*/
 **/test-images/
 **/fixture-images/
