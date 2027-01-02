@@ -23,8 +23,8 @@
 </div>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/recent-Dark.png">
-  <img src="docs/screenshots/recent-Light.png" alt="ClipFlow 主窗口，支持按类型筛选、排序、切换卡片/紧凑/网格视图并快速搜索与复制历史记录">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/recent-Dark.png">
+  <img src="docs/images/recent-Light.png" alt="ClipFlow 主窗口，支持按类型筛选、排序、切换卡片/紧凑/网格视图并快速搜索与复制历史记录">
 </picture>
 
 <br>
@@ -36,25 +36,22 @@ ClipFlow 基于 C#、WinUI 3 与 Windows 原生 SQLite（`winsqlite3.dll`）构�
 <table>
 <tr>
 <td width="50%" valign="top">
-  <img src="docs/screenshots/long-text-detail.png" alt="长文本详情预览窗口，支持连续滚动到文末并保留原文格式"><br>
+  <img src="docs/images/long-text-detail.png" alt="长文本详情预览窗口，支持连续滚动到文末并保留原文格式"><br>
   <b>全文与搜索</b>：实时搜索文字、文件名或网址，高亮所有匹配片段；文字预览自动跳过开头空行与缩进，展开后可流畅滚动浏览超大文本并保留原文复制。
 </td>
 <td width="50%" valign="top">
-  <img src="docs/screenshots/image-detail-fit.png" alt="图片详情预览窗口，支持等比居中、缩放平移与独立窗口查看"><br>
+  <img src="docs/images/image-detail-fit.png" alt="图片详情预览窗口，支持等比居中、缩放平移与独立窗口查看"><br>
   <b>图片浏览与独立窗口</b>：保存图片本地副本与缩略图，支持等比居中、缩放、鼠标平移及双击复位，也可按实际像素尺寸在独立窗口中打开原图。
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-  <img src="docs/screenshots/settings.png" alt="设置页支持外观主题、云母材质档位、快捷键、记录上限与三语切换"><br>
+  <img src="docs/images/settings.png" alt="设置页支持外观主题、云母材质档位、快捷键、记录上限与三语切换"><br>
   <b>原生 Fluent 设计</b>：浅色、深色或跟随系统主题即时切换；Windows 11 支持轻柔、标准、明显三档云母材质与纯色模式，设置页采用渐进模糊顶栏并自动适配高对比度。
 </td>
 <td width="50%" valign="top">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mica-native-Dark.png">
-    <img src="docs/screenshots/mica-native-Light.png" alt="原生 Mica Alt 背景与明暗主题层次">
-  </picture><br>
-  <b>多视图与灵活排序</b>：在「最近记录」和「收藏夹」中自由切换卡片、紧凑列表与缩略图网格，支持按类型筛选及最新复制、最早复制、内容 A–Z 独立记忆排序。
+  <img src="docs/images/oobe-dark.png" alt="首次启动 4 步引导弹窗，支持快速设置开机自启动与全局快捷键"><br>
+  <b>首次引导与多视图</b>：新用户可通过 4 步引导快速配置开机自启动与快捷键；在「最近记录」和「收藏夹」中支持卡片、紧凑列表与缩略图网格切换及独立排序记忆。
 </td>
 </tr>
 </table>
