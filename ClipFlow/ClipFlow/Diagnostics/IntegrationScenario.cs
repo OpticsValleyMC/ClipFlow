@@ -493,8 +493,7 @@ internal static class IntegrationScenario
                 await RenderAsync(root, Path.Combine(rootPath, "recent-paused-narrow.png"));
                 await vm.UpdateSettingsAsync(settings => settings with { RecordingEnabled = true });
                 resize(1100,760);
-                await WaitAsync(() => ((NavigationView)root.FindName("Navigation")).IsPaneOpen
-                    && ((FrameworkElement)root.FindName("PaneFooterText")).Visibility == Visibility.Visible);
+                await WaitAsync(() => ((NavigationView)root.FindName("Navigation")).IsPaneOpen);
             });
             await CheckAsync("image deletion removes both files", async () =>
             {

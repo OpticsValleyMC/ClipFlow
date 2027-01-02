@@ -78,14 +78,22 @@ function Stop-ClipFlowFixture {
 }
 
 function Assert-ClipFlowTestReport {
-    param([string]$Path)
+    param(
+        [string]$Path,
+        [int]$MinimumPassCount = 1
+    )
 
+    if ($MinimumPassCount -lt 1) { throw "MinimumPassCount must be at least 1: $MinimumPassCount" }
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Fixture did not produce a report: $Path" }
     $report = @(Get-Content -LiteralPath $Path)
     $report
-    if ($report.Count -eq 0 -or $report[-1] -cne 'SUCCESS' -or @($report -cmatch '^PASS: ').Count -eq 0 -or
+    $passCount = @($report -cmatch '^PASS: ').Count
+    if ($report.Count -eq 0 -or $report[-1] -cne 'SUCCESS' -or
         @($report -ceq 'SUCCESS').Count -ne 1 -or @($report -match '^FAIL:').Count -gt 0) {
         throw "Fixture report failed or is incomplete: $Path"
+    }
+    if ($passCount -lt $MinimumPassCount) {
+        throw "Fixture report is incomplete ($passCount PASS lines, expected at least $MinimumPassCount): $Path"
     }
 }
 
@@ -149,10 +157,13 @@ function Invoke-ClipFlowFixture {
         [string]$Scenario,
         [string]$DataDirectory,
         [string]$ReportName,
-        [int]$TimeoutMilliseconds
+        [int]$TimeoutMilliseconds,
+        [int]$MinimumPassCount = 1
     )
 
+    if ($MinimumPassCount -lt 1) { throw "MinimumPassCount must be at least 1: $MinimumPassCount" }
     Assert-ClipFlowDebugExecutable $Executable
+    $DataDirectory = [IO.Path]::GetFullPath($DataDirectory)
     $process = $null
     $previousScenario = $env:CLIPFLOW_SELF_TEST
     $previousData = $env:CLIPFLOW_TEST_DATA_ROOT
@@ -164,7 +175,7 @@ function Invoke-ClipFlowFixture {
         $process = Start-Process -FilePath $Executable -PassThru -WindowStyle Hidden
         Wait-ClipFlowFixture $process $TimeoutMilliseconds "$Scenario (reports in $DataDirectory)"
         Assert-ClipFlowNoFixtureErrors $DataDirectory
-        Assert-ClipFlowTestReport $report
+        Assert-ClipFlowTestReport $report -MinimumPassCount $MinimumPassCount
     } finally {
         $env:CLIPFLOW_SELF_TEST = $previousScenario
         $env:CLIPFLOW_TEST_DATA_ROOT = $previousData

@@ -13,7 +13,6 @@
     <data name="Appearance" xml:space="preserve"><value>外观</value></data>
     <data name="AppIcon" xml:space="preserve"><value>ClipFlow 图标</value></data>
     <data name="AppTheme" xml:space="preserve"><value>应用主题</value></data>
-    <data name="AuthorFormat" xml:space="preserve"><value>作者 {0}</value></data>
     <data name="AutoPasteFailed" xml:space="preserve"><value>已复制，无法自动粘贴，请切回输入框按 Ctrl+V</value></data>
     <data name="Background" xml:space="preserve"><value>背景效果</value></data>
     <data name="BackgroundHelp" xml:space="preserve"><value>调整云母效果的明显程度，不支持材质或系统关闭透明效果时，会自动使用纯色</value></data>
@@ -55,6 +54,7 @@
     <data name="Deleted" xml:space="preserve"><value>已删除</value></data>
     <data name="DeleteItem" xml:space="preserve"><value>删除记录</value></data>
     <data name="DimensionsFormat" xml:space="preserve"><value>{0} × {1} 像素</value></data>
+    <data name="CompactImageFormat" xml:space="preserve"><value>{0} × {1} · {2}</value></data>
     <data name="Disabled" xml:space="preserve"><value>已关闭</value></data>
     <data name="DisplayLanguage" xml:space="preserve"><value>显示语言</value></data>
     <data name="DragPanel" xml:space="preserve"><value>拖动浮窗</value></data>
@@ -101,7 +101,6 @@
     <data name="LaunchAtSignIn" xml:space="preserve"><value>开机自启动</value></data>
     <data name="Light" xml:space="preserve"><value>浅色</value></data>
     <data name="LoadingHistory" xml:space="preserve"><value>正在读取本地记录</value></data>
-    <data name="LocalOnly" xml:space="preserve"><value>仅在本机保存</value></data>
     <data name="Maximize" xml:space="preserve"><value>最大化</value></data>
     <data name="MaximizeWindow" xml:space="preserve"><value>最大化窗口</value></data>
     <data name="Minimize" xml:space="preserve"><value>最小化</value></data>
@@ -178,7 +177,6 @@
     <data name="TrayUnavailable" xml:space="preserve"><value>系统托盘暂不可用，关闭窗口将退出应用。</value></data>
     <data name="Unfavorited" xml:space="preserve"><value>已取消收藏</value></data>
     <data name="Unpin" xml:space="preserve"><value>取消置顶</value></data>
-    <data name="VersionFormat" xml:space="preserve"><value>版本 {0}</value></data>
     <data name="ViewFullContent" xml:space="preserve"><value>查看完整内容</value></data>
     <data name="ViewImage" xml:space="preserve"><value>查看图片</value></data>
     <data name="ViewOriginalImage" xml:space="preserve"><value>查看高清原图</value></data>
@@ -229,4 +227,38 @@
     <data name="CorruptedMetadataNotice" xml:space="preserve"><value>部分记录的附加信息已损坏，其余记录已正常加载。请删除损坏的记录或重新复制。</value></data>
     <data name="CorruptedFileRecord" xml:space="preserve"><value>这条文件记录的元数据已损坏，无法复制。请删除此记录或从资源管理器重新复制。</value></data>
     <data name="CorruptedFileHint" xml:space="preserve"><value>记录元数据已损坏，请删除或重新复制</value></data>
+    <data name="AboutSubtitleFormat" xml:space="preserve"><value>版本 {0} · © 2027 OpticsValley · MIT 开源协议</value></data>
+    <data name="CopyVersionInfo" xml:space="preserve"><value>复制版本信息</value></data>
+    <data name="VersionInfoCopied" xml:space="preserve"><value>已复制版本信息</value></data>
+    <data name="AboutProjectHome" xml:space="preserve"><value>项目主页</value></data>
+    <data name="AboutProjectHomeHelp" xml:space="preserve"><value>访问 GitHub 仓库获取源码与最新动态</value></data>
+    <data name="AboutReportIssue" xml:space="preserve"><value>反馈问题</value></data>
+    <data name="AboutReportIssueHelp" xml:space="preserve"><value>提交建议、报告错误或查看已知问题</value></data>
+    <data name="AboutPrivacyPolicy" xml:space="preserve"><value>隐私政策</value></data>
+    <data name="AboutPrivacyPolicyHelp" xml:space="preserve"><value>纯本地运行，数据不离设备，零联网上传</value></data>
+    <data name="AboutThirdPartyLicenses" xml:space="preserve"><value>第三方开源许可</value></data>
+    <data name="AboutThirdPartyLicensesHelp" xml:space="preserve"><value>查看所使用的开源组件和版权声明</value></data>
+    <data name="AboutRateInStore" xml:space="preserve"><value>在 Microsoft Store 评分</value></data>
+    <data name="AboutRateInStoreHelp" xml:space="preserve"><value>喜欢 ClipFlow？在商店留下评价支持开发</value></data>
+    <data name="LicenseDocumentPicker" xml:space="preserve"><value>选择许可文档</value></data>
+    <data name="LicenseFileUnavailable" xml:space="preserve"><value>未能找到随应用分发的许可文件。</value></data>
+    <data name="LicenseOverviewTitle" xml:space="preserve"><value>第三方组件总览</value></data>
+    <data name="LicenseTermLabel" xml:space="preserve"><value>许可</value></data>
+    <data name="LicenseNoticeLabel" xml:space="preserve"><value>声明</value></data>
+    <data name="DotNetRuntimeName" xml:space="preserve"><value>.NET 运行时</value></data>
+    <data name="OobeWelcome" xml:space="preserve"><value>欢迎使用 ClipFlow</value></data>
+    <data name="OobeIntro" xml:space="preserve"><value>随时找回复制过的文字、图片和文件</value></data>
+    <data name="OobePrivacy" xml:space="preserve"><value>剪贴板历史仅保存在这台电脑上</value></data>
+    <data name="OobeStartup" xml:space="preserve"><value>随 Windows 启动</value></data>
+    <data name="OobeStartupHelp" xml:space="preserve"><value>登录后在托盘静默运行，关闭主窗口后也会继续记录</value></data>
+    <data name="OobeShortcut" xml:space="preserve"><value>快速打开剪贴板浮窗</value></data>
+    <data name="OobeShortcutHelp" xml:space="preserve"><value>保留当前快捷键，或在下方按下新的组合键</value></data>
+    <data name="OobeReady" xml:space="preserve"><value>设置完成</value></data>
+    <data name="OobeReadyHelp" xml:space="preserve"><value>按 {0} 打开浮窗，选择一条记录即可粘贴</value></data>
+    <data name="OobeSettingsHint" xml:space="preserve"><value>随时可以在“设置”中更改这些选项</value></data>
+    <data name="OobeNext" xml:space="preserve"><value>下一步</value></data>
+    <data name="OobeBack" xml:space="preserve"><value>上一步</value></data>
+    <data name="OobeSkip" xml:space="preserve"><value>跳过</value></data>
+    <data name="OobeFinish" xml:space="preserve"><value>开始使用</value></data>
+    <data name="OobeStep" xml:space="preserve"><value>第 {0} 步，共 4 步</value></data>
 </root>

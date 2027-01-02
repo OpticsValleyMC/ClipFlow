@@ -59,15 +59,9 @@
             <NavigationView.FooterMenuItems>
                 <NavigationViewItem Content="{Binding Value, Source={StaticResource L_Settings}}" Tag="settings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon></NavigationViewItem>
             </NavigationView.FooterMenuItems>
-            <NavigationView.PaneFooter>
-                <StackPanel x:Name="PaneFooterText" Margin="16,4,12,4" Orientation="Horizontal" Spacing="12" Visibility="Collapsed">
-                    <FontIcon Glyph="&#xE72E;" Width="20" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <TextBlock Text="{Binding Value, Source={StaticResource L_LocalOnly}}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                </StackPanel>
-            </NavigationView.PaneFooter>
             <Grid Margin="28,20,28,24" RowSpacing="16">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                <StackPanel Spacing="6">
+                <StackPanel x:Name="PageHeader" Canvas.ZIndex="1" Spacing="6">
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <TextBlock Text="{Binding PageTitle}" Style="{StaticResource TitleTextBlockStyle}" TextTrimming="CharacterEllipsis"/>
@@ -88,7 +82,7 @@
                     </InfoBar>
                 </StackPanel>
                 <views:HistoryView x:Name="HistoryContent" Grid.Row="1" Visibility="{Binding HistoryVisibility}"/>
-                <views:SettingsView x:Name="SettingsContent" Grid.Row="1" Visibility="{Binding SettingsVisibility}"/>
+                <views:SettingsView x:Name="SettingsContent" Grid.RowSpan="2" Margin="-28,-20,-28,-24" Visibility="{Binding SettingsVisibility}"/>
             </Grid>
         </NavigationView>
     </Grid>

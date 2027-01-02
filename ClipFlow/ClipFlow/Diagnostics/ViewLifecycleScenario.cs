@@ -4,6 +4,7 @@ using ClipFlow.ViewModels;
 using ClipFlow.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 using static ClipFlow.Core.LocalizedStrings;
 
@@ -58,6 +59,8 @@ internal static class ViewLifecycleScenario
         }
         finally { menu.Shutdown(); }
 
+        await CheckOobeAsync(root, model, report);
+        await CheckSettingsHeaderAsync(root, model, report);
         await CheckContinuousTextAsync(root, model, report);
         await CheckGridResizeAsync(root, model, report);
         var host = new Grid { Width = 420, Height = 320 };
@@ -175,7 +178,8 @@ internal static class ViewLifecycleScenario
             host.Children.Add(detail);
             await WaitAsync(() => detail.IsLoaded, "The image detail did not load.");
             await detail.LoadTask;
-            if (((Image)detail.FindName("OriginalImage")).Source is not Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: 1 }
+            if (((Image)detail.FindName("OriginalImage")).Stretch != Stretch.Uniform
+                || ((Image)detail.FindName("OriginalImage")).Source is not Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: 1 }
                 || ((TextBlock)detail.FindName("Failure")).Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("The image detail failed to decode before testing unload.");
             CopyFeedback.SetIsCopied(copy, true);
@@ -300,8 +304,17 @@ internal static class ViewLifecycleScenario
             listScroller.ChangeView(null, 0, null, true);
             await WaitAsync(() => mixed[0].Thumbnail is { PixelWidth: 884, PixelHeight: 72 }, "Mixed HistoryList wide image did not decode.");
 
-            // Switch to Grid layout (TileTemplate) with real mixed image records.
             list.ItemsSource = null;
+            await WaitAsync(() => mixed.All(item => item.Thumbnail is null), "Clearing cards retained thumbnail references.");
+            list.ItemTemplate = (DataTemplate)view.Resources["CompactTemplate"];
+            list.ItemsSource = mixed;
+            host.UpdateLayout();
+            await CheckCompactRowsAsync(list, mixed[0]);
+            list.ItemsSource = null;
+            await WaitAsync(() => mixed.All(item => item.Thumbnail is null), "Clearing compact rows retained thumbnail references.");
+            report.Add("PASS: compact rows align images, files and text, swap time and star for actions, and release small thumbnails");
+
+            // Switch to Grid layout (TileTemplate) with real mixed image records.
             list.Visibility = Visibility.Collapsed;
             grid.Visibility = Visibility.Visible;
             grid.ItemsSource = mixed;
@@ -315,6 +328,43 @@ internal static class ViewLifecycleScenario
             }
             gridScroller.ChangeView(null, 0, null, true);
             await WaitAsync(() => mixed[0].Thumbnail is { PixelWidth: 884, PixelHeight: 72 }, "Mixed HistoryGrid TileTemplate wide image did not decode.");
+            var tile = (FrameworkElement)((GridViewItem)grid.ContainerFromIndex(0)).ContentTemplateRoot;
+            var image = (Grid)tile.FindName("TileImage");
+            var caption = (TextBlock)tile.FindName("TileCaption");
+            var previewButton = (Button)tile.FindName("TilePreviewButton");
+            var date = (TextBlock)tile.FindName("TileDate");
+            var today = DateTimeOffset.Now;
+            mixed[0].Update(mixed[0].Record with { CopiedAt = today, Formats = new ClipboardFormats(Image: new ImageFileDetails(LocalBytes: 2048)) });
+            host.UpdateLayout();
+            var height = image.ActualHeight;
+            var captionTop = caption.TransformToVisual(tile).TransformPoint(default).Y;
+            if (image.Background is not ImageBrush { Stretch: Stretch.UniformToFill, AlignmentY: AlignmentY.Center } brush
+                || brush.ImageSource != mixed[0].Thumbnail || height <= 0 || ToolTipService.GetToolTip(previewButton) is not null
+                || caption.Text != "884 × 72 · 2 KB" || date.Text != today.ToString("HH:mm", Culture))
+                throw new InvalidOperationException("Grid screenshot did not fill its tile with a compact caption, local time and no path.");
+
+            var yesterday = today.AddDays(-1);
+            var fileName = $"{Guid.NewGuid():N}.png";
+            mixed[0].Update(mixed[0].Record with
+            {
+                ImagePath = "images/tall.png", ThumbnailPath = null, Width = 128, Height = 4096, CopiedAt = yesterday,
+                Formats = new ClipboardFormats(Image: new ImageFileDetails(Path.Combine(model.Store.RootPath, fileName), 3072))
+            });
+            await WaitAsync(() => mixed[0].Thumbnail is { PixelHeight: > 0 }, "Grid portrait did not decode.");
+            host.UpdateLayout();
+            if (brush.AlignmentY != AlignmentY.Top || brush.ImageSource != mixed[0].Thumbnail || image.ActualHeight != height
+                || caption.TransformToVisual(tile).TransformPoint(default).Y != captionTop
+                || ToolTipService.GetToolTip(previewButton) is not ToolTip { Content: string label } tip
+                || label != fileName || caption.Text != "128 × 4096 · 3 KB"
+                || date.Text != yesterday.ToString("M", Culture))
+                throw new InvalidOperationException("Grid portrait lost its crop, alignment, filename tooltip or month/day.");
+            ImageFileTip.Show(previewButton);
+            if (!tip.IsOpen || tip.PlacementTarget != previewButton)
+                throw new InvalidOperationException("Filename tip did not open immediately on the preview button.");
+            mixed[0].Update(mixed[0].Record with { Formats = new ClipboardFormats(Image: new ImageFileDetails(LocalBytes: 3072)) });
+            if (tip.IsOpen || ToolTipService.GetToolTip(previewButton) is not null)
+                throw new InvalidOperationException("A recycled tile retained the previous image filename.");
+            report.Add("PASS: grid keeps thumbnails and captions aligned, clears recycled filename tips and uses local times or dates");
             grid.ItemsSource = null;
             await WaitAsync(() => mixed.All(item => item.Thumbnail is null), "Clearing HistoryGrid retained thumbnail references.");
             report.Add("PASS: virtualized HistoryList and HistoryGrid TileTemplate scroll mixed wide images and release thumbnails cleanly");
@@ -323,6 +373,228 @@ internal static class ViewLifecycleScenario
         {
             host.Children.Remove(view);
         }
+    }
+
+    private static async Task CheckCompactRowsAsync(ListView list, RecordViewModel item)
+    {
+        var original = item.Record;
+        var now = DateTimeOffset.Now;
+        item.Update(original with { CopiedAt = now, Formats = new ClipboardFormats(Image: new ImageFileDetails(LocalBytes: 2048)) });
+        await WaitAsync(() => item.Thumbnail is { PixelWidth: > 0 } && list.ContainerFromIndex(2) is ListViewItem,
+            "Compact image and text rows were not realized.");
+        list.UpdateLayout();
+        Grid Row(int index) => (Grid)((ListViewItem)list.ContainerFromIndex(index)).ContentTemplateRoot;
+        var row = Row(0);
+        var image = (Grid)row.FindName("CompactImage");
+        var caption = (TextBlock)row.FindName("CompactImageCaption");
+        var status = (StackPanel)row.FindName("CompactStatus");
+        var date = (TextBlock)row.FindName("CompactDate");
+        var star = (FontIcon)row.FindName("CompactStar");
+        var actions = (ContentControl)row.FindName("CompactActions");
+        var pixels = Math.Ceiling(32 * row.XamlRoot.RasterizationScale);
+        if (image is not { ActualWidth: 32, ActualHeight: 32, Background: ImageBrush { Stretch: Stretch.UniformToFill } brush }
+            || brush.ImageSource != item.Thumbnail || item.Thumbnail!.DecodePixelWidth != Math.Min(884, Math.Ceiling(884 * pixels / 72))
+            || row.ActualHeight != Row(1).ActualHeight || row.ActualHeight != Row(2).ActualHeight
+            || caption.Text != "884 × 72 · 2 KB" || date.Text != now.ToString("HH:mm", Culture)
+            || star.Visibility != Visibility.Collapsed || status.Opacity != 1 || actions.Opacity != 0 || actions.IsHitTestVisible)
+            throw new InvalidOperationException("Compact screenshot row has an incorrect thumbnail, caption, date or action state.");
+
+        var fileName = $"{Guid.NewGuid():N}.png";
+        item.Update(item.Record with { IsFavorite = true, CopiedAt = now.AddDays(-1),
+            Formats = new ClipboardFormats(Image: new ImageFileDetails(Path.Combine(Path.GetTempPath(), fileName), 3072)) });
+        list.UpdateLayout();
+        if (!caption.Text.StartsWith("884 × 72 · 3 KB", StringComparison.Ordinal) || !caption.Text.EndsWith(fileName, StringComparison.Ordinal)
+            || caption.Text.Contains(Path.DirectorySeparatorChar) || star.Visibility != Visibility.Visible
+            || date.Text != now.AddDays(-1).ToString("M", Culture) || row.ActualHeight != Row(2).ActualHeight)
+            throw new InvalidOperationException("Compact external images must keep the filename inline, show a star and retain the row height.");
+        var width = caption.ActualWidth;
+        HistoryView.ShowCompactActions(row, true);
+        list.UpdateLayout();
+        if (actions.Opacity != 1 || !actions.IsHitTestVisible || status.Opacity != 0 || caption.ActualWidth != width)
+            throw new InvalidOperationException("Showing compact actions shifted the caption or left the timestamp visible.");
+        HistoryView.ShowCompactActions(row, false);
+        item.Update(original);
+        if (actions.IsHitTestVisible || status.Opacity != 1 || caption.Text.Contains(fileName))
+            throw new InvalidOperationException("Compact row retained its actions or previous filename.");
+    }
+
+    private static async Task CheckOobeAsync(Grid root, MainViewModel model, List<string> report)
+    {
+        static void Click(Button button)
+        {
+            var peer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button);
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer.GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+        }
+
+        static (double X, double Y, double Width) BoundsIn(FrameworkElement element, UIElement container)
+        {
+            var origin = element.TransformToVisual(container).TransformPoint(default);
+            return (origin.X, origin.Y, element.ActualWidth);
+        }
+
+        async Task CheckVisualsAsync(OobeDialog setup)
+        {
+            if (setup.FrameForTest.CornerRadius.TopLeft <= 0 || setup.PrimaryForTest.CornerRadius.TopLeft <= 0
+                || setup.SkipForTest.CornerRadius.TopLeft <= 0)
+                throw new InvalidOperationException("Onboarding lost its Fluent dialog or button corners.");
+            if (setup.FrameForTest.BorderThickness.Left < 1 || !setup.HasDropShadowForTest)
+                throw new InvalidOperationException("Onboarding lost its 1px frame border or elevation shadow.");
+            if (setup.SmokeForTest.Fill is not Microsoft.UI.Xaml.Media.SolidColorBrush smoke || smoke.Color.A <= 0x4D)
+                throw new InvalidOperationException("Onboarding smoke backdrop was not darkened.");
+            await IntegrationScenario.RenderAsync(setup.FrameForTest, Path.Combine(model.Store.RootPath, $"Oobe-{setup.RequestedTheme}.png"));
+        }
+
+        var dialog = new OobeDialog(model) { XamlRoot = root.XamlRoot, RequestedTheme = ElementTheme.Light };
+        var running = dialog.ShowAndCompleteAsync();
+        var heading = (TextBlock)dialog.FindName("Heading");
+        (double X, double Width)? primarySlot = null;
+        foreach (var name in new[] { "OobeWelcome", "OobeStartup", "OobeShortcut", "OobeReady" })
+        {
+            await WaitAsync(() => heading.IsLoaded && heading.Text == L(name), $"Missing onboarding step {name}.");
+            if (name == "OobeWelcome")
+                await WaitAsync(() => ((Image)dialog.FindName("Logo")).Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 },
+                    "Onboarding logo did not load.");
+            heading.UpdateLayout();
+            if (name == "OobeWelcome") await CheckVisualsAsync(dialog);
+            var primary = BoundsIn(dialog.PrimaryForTest, dialog.FrameForTest);
+            if (primary.Width < dialog.FrameForTest.ActualWidth - 64)
+                throw new InvalidOperationException($"Onboarding primary button did not span the footer on {name}.");
+            if (primarySlot is { } expected && (Math.Abs(primary.X - expected.X) > 1 || Math.Abs(primary.Width - expected.Width) > 1))
+                throw new InvalidOperationException($"Onboarding primary button shifted horizontally on {name}.");
+            primarySlot ??= (primary.X, primary.Width);
+            var expectSkip = name != "OobeReady";
+            if ((dialog.SkipForTest.Visibility == Visibility.Visible) != expectSkip)
+                throw new InvalidOperationException($"Unexpected onboarding skip visibility on {name}.");
+            if (expectSkip)
+            {
+                var skip = BoundsIn(dialog.SkipForTest, dialog.FrameForTest);
+                if (skip.X <= dialog.FrameForTest.ActualWidth / 2 || skip.Y > 80)
+                    throw new InvalidOperationException($"Onboarding skip button was not placed in the top-right header on {name}.");
+            }
+            if (heading.IsTextTrimmed || heading.ActualWidth <= 0) throw new InvalidOperationException($"Unreadable onboarding heading {name}.");
+            if (name == "OobeStartup" && ((ToggleSwitch)dialog.FindName("StartupToggle")).IsEnabled != model.CanChangeStartup)
+                throw new InvalidOperationException("Onboarding did not reflect Windows startup availability.");
+            if (name == "OobeReady")
+            {
+                if (!dialog.HasCheckmarkVisualForTest)
+                    throw new InvalidOperationException("Onboarding finish step did not create its animated vector checkmark.");
+                var back = (Button)dialog.FindName("BackButton");
+                Click(back);
+                await WaitAsync(() => heading.Text == L("OobeShortcut"), "Onboarding back button did not return to shortcut step.");
+                Click(dialog.PrimaryForTest);
+                await WaitAsync(() => heading.Text == L("OobeReady"), "Onboarding did not return to finish step after stepping back.");
+            }
+            if (name == "OobeShortcut")
+            {
+                var back = (Button)dialog.FindName("BackButton");
+                var shortcutBox = (TextBox)dialog.FindName("Shortcut");
+                var shortcutError = (TextBlock)dialog.FindName("ShortcutError");
+                if (shortcutBox.Text != model.ShortcutLabel)
+                    throw new InvalidOperationException("Onboarding lost the saved shortcut.");
+                dialog.SetShortcut(new ShortcutGesture(7, 0x7A, null));
+                Click(back);
+                await WaitAsync(() => heading.Text == L("OobeStartup"), "Onboarding back button did not return to startup step.");
+                Click(dialog.PrimaryForTest);
+                await WaitAsync(() => heading.Text == L("OobeShortcut"), "Onboarding did not return to shortcut step.");
+                if (shortcutBox.Text != HotkeyService.Label(7, 0x7A) || !dialog.IsPrimaryButtonEnabled)
+                    throw new InvalidOperationException("Onboarding lost the chosen shortcut candidate after stepping back.");
+
+                var register = model.RegisterShortcut;
+                try
+                {
+                    dialog.SetShortcut(new ShortcutGesture(0, 0, L("ShortcutInvalidKeys")));
+                    if (dialog.IsPrimaryButtonEnabled || shortcutError.Text != L("ShortcutInvalidKeys"))
+                        throw new InvalidOperationException("Invalid shortcut gesture did not disable onboarding Next.");
+                    model.RegisterShortcut = (_, key) => key == 0x79;
+                    dialog.SetShortcut(new ShortcutGesture(7, 0x78, null));
+                    Click(dialog.PrimaryForTest);
+                    await WaitAsync(() => !dialog.IsPrimaryButtonEnabled, "An unavailable shortcut advanced onboarding.");
+                    if (shortcutError.Text != L("ShortcutUnavailable"))
+                        throw new InvalidOperationException("Missing shortcut conflict warning.");
+                    dialog.SetShortcut(new ShortcutGesture(7, 0x79, null));
+                    Click(dialog.PrimaryForTest);
+                    await WaitAsync(() => heading.Text == L("OobeReady"), "An available shortcut did not advance onboarding.");
+                    if (((TextBlock)dialog.FindName("Description")).Text != L("OobeReadyHelp", HotkeyService.Label(7, 0x79))
+                        || (await model.Store.LoadSettingsAsync()).HotkeyKey != 0x79)
+                        throw new InvalidOperationException("Onboarding did not save and display the chosen shortcut.");
+                }
+                finally { model.RegisterShortcut = register; }
+                continue;
+            }
+            Click(dialog.PrimaryForTest);
+        }
+        await running.WaitAsync(TimeSpan.FromSeconds(3));
+        if (!(await model.Store.LoadSettingsAsync()).HasCompletedOobe) throw new InvalidOperationException("Onboarding completion was lost.");
+        await model.UpdateSettingsAsync(settings => settings with { HasCompletedOobe = false });
+        dialog = new OobeDialog(model) { XamlRoot = root.XamlRoot, RequestedTheme = ElementTheme.Dark };
+        running = dialog.ShowAndCompleteAsync();
+        await WaitAsync(() => ((TextBlock)dialog.FindName("Heading")).IsLoaded, "Could not reopen onboarding.");
+        await CheckVisualsAsync(dialog);
+        Click(dialog.SkipForTest);
+        await running.WaitAsync(TimeSpan.FromSeconds(3));
+        if (!(await model.Store.LoadSettingsAsync()).HasCompletedOobe) throw new InvalidOperationException("Skipping did not complete onboarding.");
+        report.Add("PASS: four onboarding steps keep native Fluent corners, top-right skip, shortcut candidate preservation/validation, and persist finish or skip");
+    }
+
+    private static async Task CheckSettingsHeaderAsync(Grid root, MainViewModel model, List<string> report)
+    {
+        model.Navigate("settings");
+        try
+        {
+            root.UpdateLayout();
+            var settings = (SettingsView)root.FindName("SettingsContent");
+            var scroll = (ScrollViewer)settings.FindName("SettingsScroll");
+            var clipHost = (Grid)settings.FindName("SettingsClipHost");
+            var items = (StackPanel)settings.FindName("SettingsItems");
+            var glass = (Grid)settings.FindName("HeaderGlass");
+            var host = (Border)settings.FindName("BlurHost");
+            var language = (ComboBox)settings.FindName("LanguageBox");
+            await WaitAsync(() => glass.ActualHeight > 0 && scroll.ScrollableHeight > 0 && host.ActualWidth > 0, "Settings did not lay out.");
+            if (Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementChildVisual(host)
+                is not Microsoft.UI.Composition.ContainerVisual { Children.Count: 3 } container
+                || container.Children.OfType<Microsoft.UI.Composition.SpriteVisual>()
+                    .Count(v => v.Brush is Microsoft.UI.Composition.CompositionEffectBrush) != 3)
+                throw new InvalidOperationException("Missing settings progressive blur header bands.");
+            if (Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(clipHost).Clip
+                is not Microsoft.UI.Composition.InsetClip)
+                throw new InvalidOperationException("Missing settings scroll clip.");
+            if (Math.Abs(host.ActualWidth - items.ActualWidth) > 1)
+                throw new InvalidOperationException($"Settings header blur width {host.ActualWidth} does not match content width {items.ActualWidth}.");
+
+            double LanguageTop() => language.TransformToVisual(glass).TransformPoint(default).Y;
+            var initial = LanguageTop();
+            if (initial < glass.ActualHeight) throw new InvalidOperationException("Header covers initial settings.");
+            scroll.ChangeView(null, initial - glass.ActualHeight / 2, null, true);
+            await WaitAsync(() => LanguageTop() < glass.ActualHeight, "Settings did not scroll behind the header.");
+            language.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            await WaitAsync(() => LanguageTop() >= glass.ActualHeight - 1, "Header obscures the requested control.");
+            scroll.ChangeView(null, 0, null, true);
+
+            var aboutExpander = (Expander)settings.FindName("AboutExpander");
+            var subtitleText = (TextBlock)settings.FindName("AboutSubtitleText");
+            var copyVersion = (Button)settings.FindName("CopyVersionButton");
+            var rateButton = (Button)settings.FindName("RateInStoreButton");
+            if (!aboutExpander.IsExpanded || !subtitleText.Text.Contains(AppInfo.Version, StringComparison.Ordinal) || !copyVersion.IsEnabled)
+                throw new InvalidOperationException($"Unexpected About expander state: expanded={aboutExpander.IsExpanded}, subtitle='{subtitleText.Text}', enabled={copyVersion.IsEnabled}.");
+            var expectedRateVisibility = AppInfo.IsPackaged ? Visibility.Visible : Visibility.Collapsed;
+            if (rateButton.Visibility != expectedRateVisibility)
+                throw new InvalidOperationException($"Store rating row visibility {rateButton.Visibility} did not match packaging state.");
+            var msixSummary = AppInfo.FormatDiagnosticSummary("27.0.0.0", System.Runtime.InteropServices.Architecture.X64, true, new Version(10, 0, 26300, 0));
+            var portableSummary = AppInfo.FormatDiagnosticSummary("27.0.0.0", System.Runtime.InteropServices.Architecture.X64, false, new Version(10, 0, 19045, 0));
+            if (msixSummary != "ClipFlow 27.0.0.0 (x64 / MSIX) · Windows 11 (10.0.26300)"
+                || portableSummary != "ClipFlow 27.0.0.0 (x64 / Portable) · Windows 10 (10.0.19045)")
+                throw new InvalidOperationException($"Unexpected diagnostic summaries: '{msixSummary}' / '{portableSummary}'.");
+            if (AppInfo.PrivacyPolicyUri.AbsoluteUri != "https://github.com/OpticsValleyMC/ClipFlow/blob/main/PRIVACY.md")
+                throw new InvalidOperationException($"Unexpected privacy policy URI: {AppInfo.PrivacyPolicyUri}");
+            var licenses = AppInfo.GetLicenseFiles();
+            if (licenses.Count < 2 || !licenses[0].IsOverview || licenses[1].FileName != "ClipFlow-MIT.txt"
+                || !licenses.Any(doc => doc.FileName == "Win2D-LICENSE.txt" && doc.DisplayName.StartsWith("Win2D", StringComparison.Ordinal))
+                || licenses.Any(doc => doc.DisplayName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
+                    || doc.DisplayName.EndsWith(".md", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException($"Bundled license inventory mismatch ({licenses.Count} files).");
+            report.Add("PASS: settings scroll cleanly behind the full-bleed progressive blur header, bring controls back below it, and render About metadata and links");
+        }
+        finally { model.Navigate("recent"); }
     }
 
     private static async Task CheckContinuousTextAsync(Grid root, MainViewModel model, List<string> report)

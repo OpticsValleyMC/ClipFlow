@@ -9,7 +9,7 @@ namespace ClipFlow.Core;
 public sealed class NativeSqlite : IDisposable
 {
     private readonly DatabaseHandle _db;
-    private const int Row = 100, Done = 101;
+    private const int Row = 100, Done = 101, NoMemory = 7;
     private SearchFunction? _searchFunction;
     private string _searchQuery = "";
     public NativeSqlite(string path) : this(path, readOnly: false) { }
@@ -36,12 +36,6 @@ public sealed class NativeSqlite : IDisposable
         if (result != Done && result != Row) throw new IOException(Error());
     }
     public List<object?[]> Query(string sql, params object?[] values) => ReadRows(sql, values).ToList();
-
-    internal List<object?[]> QueryWithTextFunctions(string sql, params object?[] values)
-    {
-        EnsureTextFunctions();
-        return Query(sql, values);
-    }
 
     private void EnsureTextFunctions()
     {
@@ -90,28 +84,16 @@ public sealed class NativeSqlite : IDisposable
             var textPointer = sqlite3_value_text16(textValue);
             if (textPointer == IntPtr.Zero)
             {
-                const int noMemory = 7;
-                if (sqlite3_errcode(_db) == noMemory) sqlite3_result_error_nomem(context);
+                if (sqlite3_errcode(_db) == NoMemory) sqlite3_result_error_nomem(context);
                 return;
             }
             var byteCount = sqlite3_value_bytes16(textValue);
-            if (mode == 3)
-            {
-                sqlite3_result_int64(context, byteCount / sizeof(char));
-                return;
-            }
-            if (byteCount == 0)
-            {
-                if (mode == 2) sqlite3_result_text(context, "", 0, new IntPtr(-1));
-                return;
-            }
+            if (byteCount == 0) return;
             // SQLite owns this buffer. Its contents are only valid during this callback.
             var text = new ReadOnlySpan<char>((void*)textPointer, byteCount / sizeof(char));
             string? result;
             if (mode == 1)
                 result = ClipboardFormats.GetWebLink(text)?.OriginalString;
-            else if (mode == 2)
-                result = TextPreview.Create(text, 0);
             else
             {
                 var match = text.IndexOf(_searchQuery, StringComparison.OrdinalIgnoreCase);
@@ -127,6 +109,38 @@ public sealed class NativeSqlite : IDisposable
         }
     }
 
+    // Column buffers belong to SQLite. Consume each span before stepping or converting
+    // that column again; the synchronous callback cannot retain the row or its spans.
+    internal readonly ref struct RowView(DatabaseHandle db, Statement statement)
+    {
+        public long Integer(int column) => sqlite3_column_int64(statement, column);
+        public bool IsNull(int column) => sqlite3_column_type(statement, column) == 5;
+        public string? Text(int column) => IsNull(column) ? null : ReadText(db, statement, column);
+
+        public unsafe ReadOnlySpan<char> TextSpan(int column)
+        {
+            if (IsNull(column)) throw new InvalidOperationException("SQLite column is NULL.");
+            var pointer = sqlite3_column_text16(statement, column);
+            if (pointer == IntPtr.Zero)
+            {
+                if (sqlite3_errcode(db) == NoMemory) throw new OutOfMemoryException();
+                return ReadOnlySpan<char>.Empty;
+            }
+            var byteCount = sqlite3_column_bytes16(statement, column);
+            return new ReadOnlySpan<char>((void*)pointer, byteCount / sizeof(char));
+        }
+    }
+
+    internal delegate void RowVisitor(RowView row);
+
+    internal void VisitRows(string sql, RowVisitor visit, params object?[] values)
+    {
+        using var statement = Prepare(sql, values);
+        int result;
+        while ((result = sqlite3_step(statement)) == Row) visit(new RowView(_db, statement));
+        if (result != Done) throw new IOException(Error());
+    }
+
     internal IEnumerable<object?[]> ReadRows(string sql, object?[]? values = null, int? blobColumn = null)
     {
         using var statement = Prepare(sql, values ?? []);
@@ -140,21 +154,51 @@ public sealed class NativeSqlite : IDisposable
                     1 => sqlite3_column_int64(statement, i),
                     4 when i == blobColumn => ReadBlob(statement, i),
                     5 => null,
-                    _ => Marshal.PtrToStringUTF8(sqlite3_column_text(statement, i), sqlite3_column_bytes(statement, i))
+                    _ => ReadText(_db, statement, i)
                 };
             yield return row;
         }
         if (result != Done) throw new IOException(Error());
     }
-    private static byte[] ReadBlob(Statement statement, int column)
+
+    private static string ReadText(DatabaseHandle db, Statement statement, int column)
+    {
+        var pointer = sqlite3_column_text(statement, column);
+        if (pointer == IntPtr.Zero)
+        {
+            if (sqlite3_errcode(db) == NoMemory) throw new OutOfMemoryException();
+            return "";
+        }
+        var byteCount = sqlite3_column_bytes(statement, column);
+        return Marshal.PtrToStringUTF8(pointer, byteCount) ?? throw new OutOfMemoryException();
+    }
+
+    private byte[] ReadBlob(Statement statement, int column)
     {
         var pointer = sqlite3_column_blob(statement, column);
-        var bytes = new byte[sqlite3_column_bytes(statement, column)];
-        if (bytes.Length > 0) Marshal.Copy(pointer, bytes, 0, bytes.Length);
+        if (pointer == IntPtr.Zero)
+        {
+            if (sqlite3_errcode(_db) == NoMemory) throw new OutOfMemoryException();
+            return [];
+        }
+        var byteCount = sqlite3_column_bytes(statement, column);
+        if (byteCount == 0) return [];
+        var bytes = new byte[byteCount];
+        Marshal.Copy(pointer, bytes, 0, byteCount);
         return bytes;
     }
 
-    public long Scalar(string sql, params object?[] values) => Convert.ToInt64(Query(sql, values)[0][0]);
+    public long Scalar(string sql, params object?[] values)
+    {
+        using var statement = Prepare(sql, values);
+        var result = sqlite3_step(statement);
+        if (result == Done) throw new InvalidOperationException("Expected a scalar row.");
+        if (result != Row) throw new IOException(Error());
+        return sqlite3_column_type(statement, 0) == 1
+            ? sqlite3_column_int64(statement, 0)
+            : Convert.ToInt64(new RowView(_db, statement).Text(0));
+    }
+
     public void Transaction(Action action)
     {
         Execute("BEGIN IMMEDIATE");
@@ -188,14 +232,14 @@ public sealed class NativeSqlite : IDisposable
         lock (_db) _db.Dispose();
     }
 
-    private sealed class DatabaseHandle : SafeHandle
+    internal sealed class DatabaseHandle : SafeHandle
     {
         public DatabaseHandle() : base(IntPtr.Zero, ownsHandle: true) { }
         public override bool IsInvalid => handle == IntPtr.Zero;
         protected override bool ReleaseHandle() => sqlite3_close_v2(handle) == 0;
     }
 
-    private sealed class Statement : SafeHandle
+    internal sealed class Statement : SafeHandle
     {
         public Statement() : base(IntPtr.Zero, ownsHandle: true) { }
         public override bool IsInvalid => handle == IntPtr.Zero;
@@ -217,7 +261,6 @@ public sealed class NativeSqlite : IDisposable
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern int sqlite3_value_int(IntPtr value);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern int sqlite3_value_type(IntPtr value);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern int sqlite3_errcode(DatabaseHandle db);
-    [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern void sqlite3_result_int64(IntPtr context, long value);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern void sqlite3_result_text(IntPtr context, [MarshalAs(UnmanagedType.LPUTF8Str)] string value, int bytes, IntPtr destructor);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern void sqlite3_result_error(IntPtr context, [MarshalAs(UnmanagedType.LPUTF8Str)] string message, int bytes);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern void sqlite3_result_error_nomem(IntPtr context);
@@ -235,6 +278,8 @@ public sealed class NativeSqlite : IDisposable
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern int sqlite3_column_type(Statement statement, int index);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern long sqlite3_column_int64(Statement statement, int index);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern IntPtr sqlite3_column_text(Statement statement, int index);
+    [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern IntPtr sqlite3_column_text16(Statement statement, int column);
+    [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern int sqlite3_column_bytes16(Statement statement, int column);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern IntPtr sqlite3_column_blob(Statement statement, int index);
     [DllImport("winsqlite3", CallingConvention = CallingConvention.StdCall)] private static extern int sqlite3_column_bytes(Statement statement, int index);
 }

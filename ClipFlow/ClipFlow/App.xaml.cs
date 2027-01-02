@@ -10,6 +10,7 @@ public partial class App : Application
 {
     private MainWindow? _window;
     private AppInstance? _instance;
+    private Mutex? _fallbackInstanceMutex;
 
     public App()
     {
@@ -44,8 +45,15 @@ public partial class App : Application
 #endif
                 LifecycleLog.TryRun("Show launch failure", () => MessageBox(IntPtr.Zero,
                     LocalizedStrings.L("AppStartupFailed"), "ClipFlow", 0x10));
-            if (_window is { } window) await window.ExitAsync();
-            else LifecycleLog.TryRun("Exit after launch failure", Exit);
+            try
+            {
+                if (_window is { } window) await window.ExitAsync();
+                else LifecycleLog.TryRun("Exit after launch failure", Exit);
+            }
+            finally
+            {
+                ReleaseFallbackInstanceMutex();
+            }
         }
     }
 
@@ -98,6 +106,17 @@ public partial class App : Application
             Exit();
             return;
         }
+        if (_instance is null)
+        {
+            var fallback = new Mutex(initiallyOwned: true, @"Local\" + key, out var createdNew);
+            if (!createdNew)
+            {
+                fallback.Dispose();
+                Exit();
+                return;
+            }
+            _fallbackInstanceMutex = fallback;
+        }
 
         var restoreRequested = false;
         if (_instance is not null)
@@ -116,6 +135,7 @@ public partial class App : Application
 
         await InitializeLanguageAsync();
         var mainWindow = _window = new MainWindow();
+        mainWindow.Closed += (_, _) => ReleaseFallbackInstanceMutex();
 #if DEBUG
         var backgroundTest = Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "background-check"
             && testRoot is not null;
@@ -129,6 +149,15 @@ public partial class App : Application
 #endif
         }
         else mainWindow.Activate();
+    }
+
+    private void ReleaseFallbackInstanceMutex()
+    {
+        var mutex = Interlocked.Exchange(ref _fallbackInstanceMutex, null);
+        if (mutex is null) return;
+        try { mutex.ReleaseMutex(); }
+        catch (ApplicationException) { }
+        finally { mutex.Dispose(); }
     }
 
     private static async Task InitializeLanguageAsync()

@@ -449,12 +449,22 @@ public sealed class ClipboardService : IDisposable
         return new PreparedClipboardCopy(data, copyId);
     }
 
+    internal static PreparedClipboardCopy PrepareTransientText(string text)
+    {
+        var copyId = Guid.NewGuid().ToString("N");
+        var data = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
+        data.SetData(CopyFormat, copyId);
+        data.SetText(text);
+        return new PreparedClipboardCopy(data, copyId);
+    }
+
     internal async Task<ClipboardCopyResult> WritePreparedCopyAsync(PreparedClipboardCopy prepared,
         Func<bool>? requested = null, CancellationToken cancellationToken = default)
     {
         if (_disposed || _lifetime.IsCancellationRequested || cancellationToken.IsCancellationRequested || requested?.Invoke() == false)
             return default;
 
+        prepared.Data.Properties["ClipFlow.Session"] = _session;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
         bool copied;
         try

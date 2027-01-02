@@ -152,6 +152,56 @@ $network = @(
 )
 Assert-Release ($network.Count -eq 0) 'Runtime source scan found no networking/upload clients (not a packet-capture claim)'
 
+$resxFiles = 'Strings.resx', 'Strings.en-US.resx', 'Strings.zh-TW.resx'
+$resxKeys = @{}
+$resxProblems = [Collections.Generic.List[string]]::new()
+foreach ($resxFile in $resxFiles) {
+    $resxPath = Join-Path $repoPath "ClipFlow/ClipFlow.Core/$resxFile"
+    [xml]$resx = Get-Content -LiteralPath $resxPath -Raw -Encoding utf8
+    $dataNodes = @($resx.SelectNodes('/root/data'))
+    $names = [Collections.Generic.List[string]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($node in $dataNodes) {
+        $name = $node.GetAttribute('name')
+        if ([string]::IsNullOrWhiteSpace($name)) {
+            $resxProblems.Add("${resxFile}: <data> element has missing or empty name")
+            continue
+        }
+        if (!$seen.Add($name)) {
+            $resxProblems.Add("${resxFile}: duplicate key '$name'")
+        }
+        $valueNode = $node.SelectSingleNode('value')
+        if ($null -eq $valueNode -or [string]::IsNullOrWhiteSpace($valueNode.InnerText)) {
+            $resxProblems.Add("${resxFile}: missing or empty <value> for key '$name'")
+        }
+        $names.Add($name)
+    }
+    $resxKeys[$resxFile] = @($names | Sort-Object -CaseSensitive -Unique)
+}
+$baseKeys = $resxKeys['Strings.resx']
+if ($baseKeys.Count -eq 0) {
+    $resxProblems.Add('Strings.resx: no <data> keys found')
+} else {
+    foreach ($localeFile in 'Strings.en-US.resx', 'Strings.zh-TW.resx') {
+        $localeKeys = $resxKeys[$localeFile]
+        if ($localeKeys.Count -eq 0) {
+            $resxProblems.Add("${localeFile}: no <data> keys found")
+            continue
+        }
+        $diffs = @(Compare-Object -ReferenceObject $baseKeys -DifferenceObject $localeKeys -CaseSensitive)
+        foreach ($diff in $diffs) {
+            $side = if ($diff.SideIndicator -eq '<=') { 'missing' } else { 'extra' }
+            $resxProblems.Add("${localeFile} ($side): $($diff.InputObject)")
+        }
+    }
+}
+$resxMessage = if ($resxProblems.Count -eq 0) {
+    "Three-locale resource key sets match with no duplicates or empty values ($($baseKeys.Count) keys)"
+} else {
+    "Three-locale resource validation failed: $($resxProblems -join '; ')"
+}
+Assert-Release ($baseKeys.Count -gt 0 -and $resxProblems.Count -eq 0) $resxMessage
+
 foreach ($file in 'LICENSE', 'PRIVACY.md', 'CONTRIBUTING.md', '.gitignore') {
     Assert-Release (Test-Path -LiteralPath (Join-Path $repoPath $file)) "Open-source/release document present: $file"
 }

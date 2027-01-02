@@ -1,8 +1,12 @@
 using ClipFlow.Core;
 using ClipFlow.ViewModels;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using System.Collections.Specialized;
 using System.ComponentModel;
 
@@ -15,13 +19,20 @@ public sealed partial class HistoryView : UserControl
     private MainViewModel? _owner;
     private readonly ListWheelScroll _listWheel;
     private readonly ListWheelScroll _gridWheel;
+    private readonly DispatcherQueueTimer _midnight;
     private HistoryLayout? _layout;
+    private Grid? _hoveredRow;
 
     public HistoryView()
     {
         InitializeComponent();
         _listWheel = new ListWheelScroll(HistoryList, distancePerNotch: 48);
         _gridWheel = new ListWheelScroll(HistoryGrid, distancePerNotch: 48);
+        _midnight = DispatcherQueue.CreateTimer();
+        _midnight.IsRepeating = false;
+        _midnight.Tick += (_, _) => RefreshShortDates();
+        Loaded += (_, _) => RefreshShortDates();
+        Unloaded += (_, _) => _midnight.Stop();
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => ApplyLayout());
         DataContextChanged += (_, _) =>
         {
@@ -62,10 +73,27 @@ public sealed partial class HistoryView : UserControl
         }
     }
 
+    internal void RefreshShortDates()
+    {
+        _midnight.Stop();
+        if (!IsLoaded || _layout is not (HistoryLayout.Grid or HistoryLayout.List)) return;
+        var control = _layout == HistoryLayout.Grid ? (ListViewBase)HistoryGrid : HistoryList;
+        if (control.ItemsPanelRoot is { } panel)
+            foreach (var child in panel.Children)
+                if (child is ContentControl { Content: RecordViewModel item }) item.RefreshDate();
+
+        var now = DateTime.Now;
+        var delay = now.Date.AddDays(1) - now + TimeSpan.FromSeconds(1);
+        if (delay < TimeSpan.FromSeconds(1)) delay = TimeSpan.FromSeconds(1);
+        _midnight.Interval = delay;
+        _midnight.Start();
+    }
+
     private void ApplyLayout()
     {
         if (Visibility == Visibility.Collapsed)
         {
+            _midnight.Stop();
             HistoryList.ItemsSource = HistoryGrid.ItemsSource = null;
             _layout = null;
             return;
@@ -92,6 +120,66 @@ public sealed partial class HistoryView : UserControl
             HistoryList.ItemTemplate = (DataTemplate)Resources[layout == HistoryLayout.List ? "CompactTemplate" : "CardTemplate"];
             HistoryList.ItemsSource = _owner?.Records;
         }
+        RefreshShortDates();
+    }
+
+    private void CompactRow_Entered(object sender, PointerRoutedEventArgs args)
+    {
+        if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch) return;
+        var next = (Grid)sender;
+        if (_hoveredRow is { } previous && !ReferenceEquals(previous, next))
+        {
+            _hoveredRow = null;
+            UpdateCompactRow(previous);
+        }
+        _hoveredRow = next;
+        ShowCompactActions(next, true);
+    }
+
+    private void CompactRow_Exited(object sender, PointerRoutedEventArgs args)
+    {
+        if (ReferenceEquals(sender, _hoveredRow)) _hoveredRow = null;
+        UpdateCompactRow((Grid)sender);
+    }
+
+    private void CompactRow_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        if (ReferenceEquals(sender, _hoveredRow)) _hoveredRow = null;
+        UpdateCompactRow((Grid)sender);
+    }
+
+    private void CompactRow_Unloaded(object sender, RoutedEventArgs args)
+    {
+        // The template namescope may already be gone. Refresh recycled rows on Loaded.
+        if (ReferenceEquals(sender, _hoveredRow)) _hoveredRow = null;
+    }
+
+    private void CompactRow_FocusChanged(object sender, RoutedEventArgs args) => UpdateCompactRow((Grid)sender);
+
+    private void UpdateCompactRow(Grid row)
+    {
+        if (row == _hoveredRow) return;
+        var focused = row.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as Control : null;
+        DependencyObject? element = focused?.FocusState is FocusState.Keyboard or FocusState.Programmatic ? focused : null;
+        while (element is not null && element != row) element = VisualTreeHelper.GetParent(element);
+        ShowCompactActions(row, element == row);
+    }
+
+    private void CompactStatus_Tapped(object sender, TappedRoutedEventArgs args)
+    {
+        if (args.PointerDeviceType == PointerDeviceType.Touch && args.OriginalSource == sender
+            && ((Grid)sender).FindName("CompactDetail") is Button detail)
+            detail.Focus(FocusState.Programmatic);
+    }
+
+    internal static void ShowCompactActions(Grid row, bool show)
+    {
+        // Both layers stay measured so the text never shifts when the actions appear.
+        if (row.FindName("CompactActions") is not ContentControl actions
+            || row.FindName("CompactStatus") is not StackPanel status) return;
+        actions.Opacity = show ? 1 : 0;
+        actions.IsHitTestVisible = show;
+        status.Opacity = show ? 0 : 1;
     }
 
     private async void Layout_Click(object sender, RoutedEventArgs e)
@@ -100,7 +188,7 @@ public sealed partial class HistoryView : UserControl
             !Enum.TryParse<HistoryLayout>(tag, out var layout)) return;
 
         try { await _owner.ChangeLayoutAsync(layout); }
-        catch (Exception ex) { _owner.ReportError(ex); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { _owner.ReportError(ex); }
         ApplyLayout();
     }
 

@@ -1,119 +1,324 @@
 <UserControl x:Class="ClipFlow.Views.SettingsView"
- xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer Margin="0,0,-20,0" Padding="0,0,20,0" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
-        <StackPanel Spacing="12" Padding="0,0,0,16">
-            <Border Style="{StaticResource SettingCardStyle}">
-                <Grid ColumnSpacing="16">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
-                    <TextBlock Text="{Binding Value, Source={StaticResource L_DisplayLanguage}}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    <ComboBox x:Name="LanguageBox" Grid.Column="1" SelectedIndex="{Binding LanguageIndex}" SelectionChanged="Language_Changed" IsEnabled="{Binding CanChangeLanguage}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_DisplayLanguage}}" ItemTemplate="{StaticResource LocalizedComboBoxItemTemplate}"/>
-                </Grid>
-            </Border>
-            <TextBlock Text="{Binding Value, Source={StaticResource L_Appearance}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
-            <Border Style="{StaticResource SettingCardStyle}">
-                <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
-                    <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_AppTheme}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_ThemeHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-                    <ComboBox Grid.Column="1" SelectedIndex="{Binding ThemeIndex, Mode=TwoWay}" IsEnabled="{Binding IsReady}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_AppTheme}}">
-                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_FollowSystem}"/>
-                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Light}"/>
-                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Dark}"/>
-                    </ComboBox>
-                </Grid>
-            </Border>
-            <Border Style="{StaticResource SettingCardStyle}">
-                <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
-                    <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_Background}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_BackgroundHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-                    <ComboBox x:Name="BackdropBox" Grid.Column="1" SelectedIndex="{Binding BackdropIndex, Mode=TwoWay}" IsEnabled="{Binding IsReady}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_Background}}">
-                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SolidBackground}"/>
-                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SubtleMica}"/>
-                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_StandardMica}"/>
-                        <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_StrongMica}"/>
-                    </ComboBox>
-                </Grid>
-            </Border>
-            <TextBlock Text="{Binding Value, Source={StaticResource L_Shortcuts}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
-            <Border Style="{StaticResource SettingCardStyle}">
-                <StackPanel Spacing="8">
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:views="using:ClipFlow.Views">
+    <UserControl.Resources>
+        <Style x:Key="SubtleCopyButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Width" Value="32"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="4"/>
+        </Style>
+        <Style x:Key="LicenseListContainerStyle" TargetType="Border">
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+            <Setter Property="Background" Value="{ThemeResource LayerFillColorDefaultBrush}"/>
+        </Style>
+        <Style x:Key="LicenseOverviewCardStyle" TargetType="Border">
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,10"/>
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+        </Style>
+        <Style x:Key="LicenseMutedTextStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="IsTextSelectionEnabled" Value="True"/>
+        </Style>
+        <Style x:Key="HeaderSolidBackdropStyle" TargetType="Grid">
+            <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorBaseBrush}"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <ScrollViewer x:Name="SettingsScroll" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" ZoomMode="Disabled">
+            <Grid x:Name="SettingsClipHost">
+                <StackPanel x:Name="SettingsItems" Spacing="12" Padding="28,0,28,40" BringIntoViewRequested="SettingsItems_BringIntoViewRequested">
+                <Border Style="{StaticResource SettingCardStyle}">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding Value, Source={StaticResource L_DisplayLanguage}}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="LanguageBox" Grid.Column="1" SelectedIndex="{Binding LanguageIndex}" SelectionChanged="Language_Changed" IsEnabled="{Binding CanChangeLanguage}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_DisplayLanguage}}" ItemTemplate="{StaticResource LocalizedComboBoxItemTemplate}"/>
+                    </Grid>
+                </Border>
+                <TextBlock Text="{Binding Value, Source={StaticResource L_Appearance}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
+                <Border Style="{StaticResource SettingCardStyle}">
+                    <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_AppTheme}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_ThemeHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
+                        <ComboBox Grid.Column="1" SelectedIndex="{Binding ThemeIndex, Mode=TwoWay}" IsEnabled="{Binding IsReady}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_AppTheme}}">
+                            <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_FollowSystem}"/>
+                            <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Light}"/>
+                            <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_Dark}"/>
+                        </ComboBox>
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource SettingCardStyle}">
+                    <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_Background}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_BackgroundHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
+                        <ComboBox x:Name="BackdropBox" Grid.Column="1" SelectedIndex="{Binding BackdropIndex, Mode=TwoWay}" IsEnabled="{Binding IsReady}" VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Value, Source={StaticResource L_Background}}">
+                            <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SolidBackground}"/>
+                            <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_SubtleMica}"/>
+                            <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_StandardMica}"/>
+                            <ComboBoxItem Style="{StaticResource LocalizedComboBoxItemStyle}" Content="{StaticResource L_StrongMica}"/>
+                        </ComboBox>
+                    </Grid>
+                </Border>
+                <TextBlock Text="{Binding Value, Source={StaticResource L_Shortcuts}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
+                <Border Style="{StaticResource SettingCardStyle}">
+                    <StackPanel Spacing="8">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE765;" FontSize="19" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Value, Source={StaticResource L_PanelShortcut}}" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Value, Source={StaticResource L_PanelShortcutHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                            <Button Grid.Column="2" IsEnabled="{Binding IsReady}" Content="{Binding ShortcutLabel}" CornerRadius="18" Padding="12,5"
+                                VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_EditShortcut}}">
+                                <Button.ContentTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
+                                            <FontIcon Glyph="&#xE70F;" FontSize="13"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </Button.ContentTemplate>
+                                <Button.Flyout>
+                                    <Flyout x:Name="ShortcutFlyout" Opened="Shortcut_Opened" Closed="Shortcut_Closed">
+                                        <StackPanel Width="300" Spacing="10">
+                                            <TextBlock Text="{Binding Value, Source={StaticResource L_EditShortcut}}" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding Value, Source={StaticResource L_ShortcutCaptureHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                            <TextBox x:Name="ShortcutCapture" IsReadOnly="True" PreviewKeyDown="Shortcut_KeyDown"
+                                                AutomationProperties.Name="{Binding Value, Source={StaticResource L_EditShortcut}}"/>
+                                            <TextBlock x:Name="ShortcutHint" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <Button x:Name="ShortcutResetButton" Click="Shortcut_Reset" Content="{Binding Value, Source={StaticResource L_RestoreDefaultShortcut}}"/>
+                                                <Button x:Name="ShortcutSaveButton" Grid.Column="1" Style="{StaticResource AccentButtonStyle}"
+                                                    Click="Shortcut_Save" Content="{Binding Value, Source={StaticResource L_Save}}"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Flyout>
+                                </Button.Flyout>
+                            </Button>
+                        </Grid>
+                        <TextBlock Margin="36,0,0,0" Text="{Binding ShortcutStatus}" Visibility="{Binding ShortcutStatusVisibility}" TextWrapping="Wrap"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource SettingCardStyle}">
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <FontIcon Glyph="&#xE765;" FontSize="19" VerticalAlignment="Center"/>
+                        <FontIcon Glyph="&#xE7E8;" FontSize="18" VerticalAlignment="Center"/>
                         <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding Value, Source={StaticResource L_PanelShortcut}}" FontWeight="SemiBold"/>
-                            <TextBlock Text="{Binding Value, Source={StaticResource L_PanelShortcutHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock Text="{Binding Value, Source={StaticResource L_LaunchAtSignIn}}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding StartupDescription}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                         </StackPanel>
-                        <Button Grid.Column="2" IsEnabled="{Binding IsReady}" Content="{Binding ShortcutLabel}" CornerRadius="18" Padding="12,5"
-                            VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_EditShortcut}}">
-                            <Button.ContentTemplate>
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
-                                        <FontIcon Glyph="&#xE70F;" FontSize="13"/>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </Button.ContentTemplate>
-                            <Button.Flyout>
-                                <Flyout x:Name="ShortcutFlyout" Opened="Shortcut_Opened" Closed="Shortcut_Closed">
-                                    <StackPanel Width="300" Spacing="10">
-                                        <TextBlock Text="{Binding Value, Source={StaticResource L_EditShortcut}}" FontWeight="SemiBold"/>
-                                        <TextBlock Text="{Binding Value, Source={StaticResource L_ShortcutCaptureHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                        <TextBox x:Name="ShortcutCapture" IsReadOnly="True" PreviewKeyDown="Shortcut_KeyDown"
-                                            AutomationProperties.Name="{Binding Value, Source={StaticResource L_EditShortcut}}"/>
-                                        <TextBlock x:Name="ShortcutHint" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                        <Grid ColumnSpacing="8">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                            <Button x:Name="ShortcutResetButton" Click="Shortcut_Reset" Content="{Binding Value, Source={StaticResource L_RestoreDefaultShortcut}}"/>
-                                            <Button x:Name="ShortcutSaveButton" Grid.Column="1" Style="{StaticResource AccentButtonStyle}"
-                                                Click="Shortcut_Save" Content="{Binding Value, Source={StaticResource L_Save}}"/>
-                                        </Grid>
-                                    </StackPanel>
-                                </Flyout>
-                            </Button.Flyout>
-                        </Button>
+                        <ToggleSwitch x:Name="StartupToggle" Grid.Column="2" MinWidth="0" IsOn="{Binding StartupEnabled, Mode=TwoWay}" IsEnabled="{Binding CanChangeStartup}"
+                            OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_LaunchAtSignIn}}"/>
                     </Grid>
-                    <TextBlock Margin="36,0,0,0" Text="{Binding ShortcutStatus}" Visibility="{Binding ShortcutStatusVisibility}" TextWrapping="Wrap"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
-                </StackPanel>
-            </Border>
-            <Border Style="{StaticResource SettingCardStyle}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <FontIcon Glyph="&#xE7E8;" FontSize="18" VerticalAlignment="Center"/>
-                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding Value, Source={StaticResource L_LaunchAtSignIn}}" FontWeight="SemiBold"/>
-                        <TextBlock Text="{Binding StartupDescription}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </Border>
+                <TextBlock Text="{Binding Value, Source={StaticResource L_ClipboardItems}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
+                <Border Style="{StaticResource SettingCardStyle}">
+                    <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_RecordClipboard}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_RecordClipboardHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
+                        <ToggleSwitch Grid.Column="1" IsOn="{Binding RecordingEnabled, Mode=TwoWay}" IsEnabled="{Binding IsReady}" OnContent="{Binding Value, Source={StaticResource L_Enabled}}" OffContent="{Binding Value, Source={StaticResource L_Paused}}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_EnableRecording}}"/>
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource SettingCardStyle}">
+                    <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_HistoryLimit}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_HistoryLimitHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
+                        <NumberBox Grid.Column="1" Value="{Binding HistoryLimitValue, Mode=TwoWay}" IsEnabled="{Binding IsReady}" Minimum="10" Maximum="10000" SmallChange="10" SpinButtonPlacementMode="Compact" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_HistoryLimitInput}}"/>
+                    </Grid>
+                </Border>
+                <TextBlock Text="{Binding Value, Source={StaticResource L_DataManagement}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
+                <Border Style="{StaticResource SettingCardStyle}">
+                    <StackPanel Spacing="14">
+                        <TextBlock Text="{Binding Value, Source={StaticResource L_DataOnDeviceHeading}}" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding Value, Source={StaticResource L_DataOnDeviceHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <Grid ColumnSpacing="12" HorizontalAlignment="Left">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <Button Command="{Binding ClearHistoryCommand}" IsEnabled="{Binding CanClearHistory}"
+                                HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                AutomationProperties.Name="{Binding Value, Source={StaticResource L_ClearHistoryAction}}">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="&#xE74D;" FontSize="15" AutomationProperties.AccessibilityView="Raw"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding Value, Source={StaticResource L_ClearHistoryAction}}" TextWrapping="Wrap"/>
+                                </Grid>
+                            </Button>
+                            <Button Grid.Column="1" Command="{Binding ClearDataCommand}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                Foreground="{ThemeResource SystemFillColorCriticalBrush}" Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}"
+                                BorderBrush="{ThemeResource SystemFillColorCriticalBrush}"
+                                AutomationProperties.Name="{Binding Value, Source={StaticResource L_ClearAllAction}}">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="&#xE7BA;" FontSize="15" AutomationProperties.AccessibilityView="Raw"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding Value, Source={StaticResource L_ClearAllAction}}" TextWrapping="Wrap"/>
+                                </Grid>
+                            </Button>
+                        </Grid>
+                        <TextBlock Text="{Binding Value, Source={StaticResource L_ClearDataHelp}}" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <TextBlock Text="{Binding Value, Source={StaticResource L_DatabaseRecoveryHelp}}" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{Binding RetryVisibility}"/>
                     </StackPanel>
-                    <ToggleSwitch x:Name="StartupToggle" Grid.Column="2" MinWidth="0" IsOn="{Binding StartupEnabled, Mode=TwoWay}" IsEnabled="{Binding CanChangeStartup}"
-                        OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_LaunchAtSignIn}}"/>
-                </Grid>
-            </Border>
-            <TextBlock Text="{Binding Value, Source={StaticResource L_ClipboardItems}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
-            <Border Style="{StaticResource SettingCardStyle}">
-                <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_RecordClipboard}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_RecordClipboardHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-                    <ToggleSwitch Grid.Column="1" IsOn="{Binding RecordingEnabled, Mode=TwoWay}" IsEnabled="{Binding IsReady}" OnContent="{Binding Value, Source={StaticResource L_Enabled}}" OffContent="{Binding Value, Source={StaticResource L_Paused}}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_EnableRecording}}"/>
-                </Grid>
-            </Border>
-            <Border Style="{StaticResource SettingCardStyle}">
-                <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
-                    <StackPanel Spacing="4"><TextBlock Text="{Binding Value, Source={StaticResource L_HistoryLimit}}" FontWeight="SemiBold"/><TextBlock Text="{Binding Value, Source={StaticResource L_HistoryLimitHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-                    <NumberBox Grid.Column="1" Value="{Binding HistoryLimitValue, Mode=TwoWay}" IsEnabled="{Binding IsReady}" Minimum="10" Maximum="10000" SmallChange="10" SpinButtonPlacementMode="Compact" VerticalAlignment="Center" AutomationProperties.Name="{Binding Value, Source={StaticResource L_HistoryLimitInput}}"/>
-                </Grid>
-            </Border>
-            <TextBlock Text="{Binding Value, Source={StaticResource L_DataManagement}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
-            <Border Style="{StaticResource SettingCardStyle}">
-                <StackPanel Spacing="14">
-                    <TextBlock Text="{Binding Value, Source={StaticResource L_DataOnDeviceHeading}}" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding Value, Source={StaticResource L_DataOnDeviceHelp}}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <Button Content="{Binding Value, Source={StaticResource L_ClearHistoryAction}}" Command="{Binding ClearHistoryCommand}" IsEnabled="{Binding CanClearHistory}" HorizontalAlignment="Left"/>
-                    <Button Content="{Binding Value, Source={StaticResource L_ClearAllAction}}" Command="{Binding ClearDataCommand}" HorizontalAlignment="Left"/>
-                    <TextBlock Text="{Binding Value, Source={StaticResource L_ClearDataHelp}}" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <TextBlock Text="{Binding Value, Source={StaticResource L_DatabaseRecoveryHelp}}" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{Binding RetryVisibility}"/>
+                </Border>
+                <TextBlock Text="{Binding Value, Source={StaticResource L_About}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
+                <Expander x:Name="AboutExpander" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="0" CornerRadius="8">
+                    <Expander.Resources>
+                        <Thickness x:Key="ExpanderHeaderPadding">20,0,0,0</Thickness>
+                        <Style x:Key="AboutRowButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="Background" Value="Transparent"/>
+                            <Setter Property="BorderThickness" Value="0"/>
+                            <Setter Property="CornerRadius" Value="0"/>
+                            <Setter Property="Padding" Value="56,13,20,13"/>
+                            <Setter Property="MinHeight" Value="58"/>
+                        </Style>
+                    </Expander.Resources>
+                    <Expander.Header>
+                        <Grid ColumnSpacing="14" Padding="0,14,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Image Source="ms-appx:///Assets/ClipFlow.256.png" Width="32" Height="32" VerticalAlignment="Center"
+                                AutomationProperties.Name="{Binding Value, Source={StaticResource L_AppIcon}}"/>
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="ClipFlow" FontSize="15" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="AboutSubtitleText" Text="{Binding AboutSubtitle}" FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <Button x:Name="CopyVersionButton" Grid.Column="2" Style="{StaticResource SubtleCopyButtonStyle}"
+                                VerticalAlignment="Center" Margin="0,0,2,0"
+                                Click="CopyVersion_Click"
+                                views:CopyFeedback.SuccessBackground="{ThemeResource SystemFillColorSuccessBackgroundBrush}"
+                                views:CopyFeedback.SuccessForeground="{ThemeResource SystemFillColorSuccessBrush}"
+                                AutomationProperties.Name="{Binding Value, Source={StaticResource L_CopyVersionInfo}}">
+                                <Button.Resources>
+                                    <ResourceDictionary>
+                                        <ResourceDictionary.ThemeDictionaries>
+                                            <ResourceDictionary x:Key="Light">
+                                                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SubtleFillColorSecondary}"/>
+                                                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SubtleFillColorTertiary}"/>
+                                            </ResourceDictionary>
+                                            <ResourceDictionary x:Key="Dark">
+                                                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SubtleFillColorSecondary}"/>
+                                                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SubtleFillColorTertiary}"/>
+                                            </ResourceDictionary>
+                                            <ResourceDictionary x:Key="HighContrast">
+                                                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SystemColorHighlightColor}"/>
+                                                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemColorHighlightColor}"/>
+                                            </ResourceDictionary>
+                                        </ResourceDictionary.ThemeDictionaries>
+                                    </ResourceDictionary>
+                                </Button.Resources>
+                                <ToolTipService.ToolTip>
+                                    <ToolTip x:Name="CopyVersionTip" Content="{Binding Value, Source={StaticResource L_CopyVersionInfo}}" Placement="Top"/>
+                                </ToolTipService.ToolTip>
+                                <FontIcon x:Name="CopyVersionIcon" Glyph="&#xE8C8;" FontSize="14" AutomationProperties.AccessibilityView="Raw"/>
+                            </Button>
+                        </Grid>
+                    </Expander.Header>
+                    <StackPanel>
+                        <StackPanel.Resources>
+                            <ResourceDictionary>
+                                <ResourceDictionary.ThemeDictionaries>
+                                    <ResourceDictionary x:Key="Light">
+                                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SubtleFillColorSecondary}"/>
+                                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SubtleFillColorTertiary}"/>
+                                    </ResourceDictionary>
+                                    <ResourceDictionary x:Key="Dark">
+                                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SubtleFillColorSecondary}"/>
+                                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SubtleFillColorTertiary}"/>
+                                    </ResourceDictionary>
+                                    <ResourceDictionary x:Key="HighContrast">
+                                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SystemColorHighlightColor}"/>
+                                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemColorHighlightColor}"/>
+                                    </ResourceDictionary>
+                                </ResourceDictionary.ThemeDictionaries>
+                            </ResourceDictionary>
+                        </StackPanel.Resources>
+                        <Button x:Name="ProjectHomeButton" Style="{StaticResource AboutRowButtonStyle}" Click="ProjectHome_Click"
+                            AutomationProperties.Name="{Binding Value, Source={StaticResource L_AboutProjectHome}}">
+                            <Grid ColumnSpacing="14">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <FontIcon Glyph="&#xE774;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Value, Source={StaticResource L_AboutProjectHome}}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Value, Source={StaticResource L_AboutProjectHomeHelp}}" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                                <FontIcon Grid.Column="2" Glyph="&#xE8A7;" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                            </Grid>
+                        </Button>
+                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                        <Button x:Name="ReportIssueButton" Style="{StaticResource AboutRowButtonStyle}" Click="ReportIssue_Click"
+                            AutomationProperties.Name="{Binding Value, Source={StaticResource L_AboutReportIssue}}">
+                            <Grid ColumnSpacing="14">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <FontIcon Glyph="&#xED15;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Value, Source={StaticResource L_AboutReportIssue}}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Value, Source={StaticResource L_AboutReportIssueHelp}}" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                                <FontIcon Grid.Column="2" Glyph="&#xE8A7;" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                            </Grid>
+                        </Button>
+                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                        <Button x:Name="PrivacyPolicyButton" Style="{StaticResource AboutRowButtonStyle}" Click="PrivacyPolicy_Click"
+                            AutomationProperties.Name="{Binding Value, Source={StaticResource L_AboutPrivacyPolicy}}">
+                            <Grid ColumnSpacing="14">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <FontIcon Glyph="&#xEA18;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Value, Source={StaticResource L_AboutPrivacyPolicy}}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Value, Source={StaticResource L_AboutPrivacyPolicyHelp}}" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                                <FontIcon Grid.Column="2" Glyph="&#xE8A7;" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                            </Grid>
+                        </Button>
+                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                        <Button x:Name="ThirdPartyLicensesButton" Style="{StaticResource AboutRowButtonStyle}" Click="ThirdPartyLicenses_Click"
+                            AutomationProperties.Name="{Binding Value, Source={StaticResource L_AboutThirdPartyLicenses}}">
+                            <Grid ColumnSpacing="14">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <FontIcon Glyph="&#xE8A5;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Value, Source={StaticResource L_AboutThirdPartyLicenses}}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Value, Source={StaticResource L_AboutThirdPartyLicensesHelp}}" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                                <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                            </Grid>
+                        </Button>
+                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Visibility="{Binding StoreRateVisibility}"/>
+                        <Button x:Name="RateInStoreButton" Style="{StaticResource AboutRowButtonStyle}" Click="RateInStore_Click"
+                            Visibility="{Binding StoreRateVisibility}"
+                            AutomationProperties.Name="{Binding Value, Source={StaticResource L_AboutRateInStore}}">
+                            <Grid ColumnSpacing="14">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <FontIcon Glyph="&#xE734;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Value, Source={StaticResource L_AboutRateInStore}}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Value, Source={StaticResource L_AboutRateInStoreHelp}}" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                                <FontIcon Grid.Column="2" Glyph="&#xE8A7;" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                            </Grid>
+                        </Button>
+                    </StackPanel>
+                </Expander>
                 </StackPanel>
-            </Border>
-            <TextBlock Text="{Binding Value, Source={StaticResource L_About}}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,16,0,4"/>
-            <Border Style="{StaticResource SettingCardStyle}">
-                <StackPanel Spacing="8"><TextBlock Text="ClipFlow" FontSize="20" FontWeight="SemiBold"/><TextBlock Text="{Binding AboutVersion}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/><TextBlock Text="{Binding AboutAuthor}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-            </Border>
-        </StackPanel>
-    </ScrollViewer>
+            </Grid>
+        </ScrollViewer>
+        <Grid x:Name="HeaderGlass" VerticalAlignment="Top" Height="0" IsHitTestVisible="False"
+            Loaded="HeaderGlass_Loaded" Unloaded="HeaderGlass_Unloaded">
+            <Border x:Name="BlurHost" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+        </Grid>
+    </Grid>
 </UserControl>

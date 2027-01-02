@@ -12,6 +12,8 @@ public sealed class HistorySession(HistoryStore store)
     private bool _pausedInMemory;
     public HistoryStore Store { get; } = store;
     public AppSettings Settings { get; private set; } = new();
+    private bool _firstLaunch;
+    public bool ShouldShowOobe => _firstLaunch && !Settings.HasCompletedOobe;
     public bool RecordingPausedInMemory => Volatile.Read(ref _pausedInMemory);
     public bool EffectiveRecordingEnabled => Settings.RecordingEnabled && !RecordingPausedInMemory;
 
@@ -33,7 +35,7 @@ public sealed class HistorySession(HistoryStore store)
 
     public async Task InitializeAsync()
     {
-        await Store.InitializeAsync();
+        _firstLaunch |= await Store.InitializeAsync();
         var settings = await Store.LoadSettingsAsync();
         await Store.SaveSettingsAsync(settings, enforceHistoryLimit: true);
         Settings = settings;
@@ -134,14 +136,29 @@ public sealed class HistorySession(HistoryStore store)
     {
         lock (_copyLock)
         {
-            if (!_deferredCopies.TryGetValue(preview.Metadata.Id, out var current)) return false;
-            var currentPreview = current.Change.Preview;
-            var copiedAt = currentPreview is not null && currentPreview.Metadata.CopiedAt > preview.Metadata.CopiedAt
-                ? currentPreview.Metadata.CopiedAt : preview.Metadata.CopiedAt;
-            var merged = preview with { Metadata = preview.Metadata with { CopiedAt = copiedAt } };
-            _deferredCopies[preview.Metadata.Id] = (current.Number, current.Change with { Updated = merged.Metadata, Preview = merged });
-            return true;
+            var id = preview.Metadata.Id;
+            var updated = false;
+            if (_deferredCopies.TryGetValue(id, out var currentCopy))
+            {
+                _deferredCopies[id] = (currentCopy.Number, MergeDeferredChange(currentCopy.Change, preview));
+                updated = true;
+            }
+            if (_deferredPasteUpdates.TryGetValue(id, out var currentPaste))
+            {
+                _deferredPasteUpdates[id] = MergeDeferredChange(currentPaste, preview);
+                updated = true;
+            }
+            return updated;
         }
+    }
+
+    private static HistoryChange MergeDeferredChange(HistoryChange current, HistoryPreview preview)
+    {
+        var currentCopiedAt = current.Preview?.Metadata.CopiedAt ?? current.Updated?.CopiedAt;
+        var copiedAt = currentCopiedAt is { } existing && existing > preview.Metadata.CopiedAt
+            ? existing : preview.Metadata.CopiedAt;
+        var merged = preview with { Metadata = preview.Metadata with { CopiedAt = copiedAt } };
+        return current with { Updated = merged.Metadata, Preview = merged };
     }
 
     public void DeferPasteUpdate(string id, HistoryChange change)

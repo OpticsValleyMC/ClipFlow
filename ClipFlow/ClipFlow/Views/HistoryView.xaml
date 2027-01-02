@@ -28,50 +28,71 @@
         <DataTemplate x:Key="CardTemplate"><views:RecordCard/></DataTemplate>
         <DataTemplate x:Key="CompactTemplate">
             <Grid Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1" CornerRadius="8" MinHeight="38" Padding="2,0,6,0" ColumnSpacing="6">
+                BorderThickness="1" CornerRadius="8" Height="40" Padding="2,0,6,0" ColumnSpacing="6"
+                PointerEntered="CompactRow_Entered" PointerExited="CompactRow_Exited" PointerCanceled="CompactRow_Exited"
+                DataContextChanged="CompactRow_DataContextChanged"
+                Loaded="CompactRow_FocusChanged" GotFocus="CompactRow_FocusChanged" LostFocus="CompactRow_FocusChanged" Unloaded="CompactRow_Unloaded">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <Button Command="{Binding DetailCommand}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="8,4"
-                    Background="Transparent" BorderThickness="0" AutomationProperties.Name="{Binding CompactPreview}" ToolTipService.ToolTip="{Binding Timestamp}">
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                        <FontIcon Glyph="{Binding TypeGlyph}" FontSize="15" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                            <TextBlock Text="{Binding CompactPreview}" views:SearchHighlight.MatchBackground="{ThemeResource AccentButtonBackground}" views:SearchHighlight.MatchForeground="{ThemeResource AccentButtonForeground}" views:SearchHighlight.Query="{Binding SearchQuery}" TextTrimming="CharacterEllipsis" MaxLines="1"/>
-                            <TextBlock Text="{Binding ImagePathLabel}" Visibility="{Binding ImageVisibility}" TextTrimming="CharacterEllipsis"
-                                FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="{Binding ImagePathLabel}"/>
-                        </StackPanel>
+                <Button x:Name="CompactDetail" Command="{Binding DetailCommand}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    VerticalAlignment="Stretch" Padding="2,0,4,0" Background="Transparent" BorderThickness="0"
+                    AutomationProperties.Name="{Binding CompactPreview}" AutomationProperties.ItemType="{Binding KindLabel}"
+                    AutomationProperties.HelpText="{Binding ImageFileName}" ToolTipService.ToolTip="{Binding Timestamp}">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <FontIcon Glyph="{Binding TypeGlyph}" Visibility="{Binding TextVisibility}" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <Grid x:Name="CompactImage" Width="32" Height="32" Visibility="{Binding ImageVisibility}" views:ThumbnailViewport.Enabled="True" CornerRadius="5">
+                            <Grid.Background>
+                                <ImageBrush ImageSource="{Binding Thumbnail}" Stretch="UniformToFill" AlignmentY="{Binding ThumbnailAlignment}"/>
+                            </Grid.Background>
+                            <FontIcon Glyph="&#xE8B9;" Visibility="{Binding ImageFailureVisibility}" FontSize="16"
+                                AutomationProperties.Name="{Binding Value, Source={StaticResource L_ImageUnavailable}}"/>
+                        </Grid>
+                        <TextBlock Grid.Column="1" Text="{Binding CompactPreview}" Visibility="{Binding TextVisibility}" VerticalAlignment="Center"
+                            views:SearchHighlight.MatchBackground="{ThemeResource AccentButtonBackground}" views:SearchHighlight.MatchForeground="{ThemeResource AccentButtonForeground}" views:SearchHighlight.Query="{Binding SearchQuery}" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                        <TextBlock x:Name="CompactImageCaption" Grid.Column="1" Visibility="{Binding ImageVisibility}" VerticalAlignment="Center"
+                            TextTrimming="CharacterEllipsis" MaxLines="1">
+                            <Run Text="{Binding CompactPreview}"/><Run Text="{Binding CompactImageFileSuffix}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </TextBlock>
                     </Grid>
                 </Button>
-                <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource RecordActions}" IsTabStop="False" VerticalAlignment="Center"/>
+                <Grid Grid.Column="1" VerticalAlignment="Center" Background="Transparent" Tapped="CompactStatus_Tapped">
+                    <StackPanel x:Name="CompactStatus" Orientation="Horizontal" Spacing="8" Margin="0,0,8,0" HorizontalAlignment="Right" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <FontIcon x:Name="CompactStar" Glyph="&#xE735;" Visibility="{Binding FavoriteVisibility}" FontSize="13"
+                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" AutomationProperties.Name="{Binding Value, Source={StaticResource L_Favorited}}"/>
+                        <TextBlock x:Name="CompactDate" Text="{Binding ShortDate}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <ContentControl x:Name="CompactActions" Content="{Binding}" ContentTemplate="{StaticResource RecordActions}" IsTabStop="False"
+                        HorizontalAlignment="Right" Opacity="0" IsHitTestVisible="False"/>
+                </Grid>
             </Grid>
         </DataTemplate>
         <DataTemplate x:Key="TileTemplate">
             <Grid Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1" CornerRadius="8" Padding="6" RowSpacing="4">
                 <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="32"/></Grid.RowDefinitions>
-                <Button Command="{Binding DetailCommand}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                    VerticalContentAlignment="Stretch" Padding="0" Background="Transparent" BorderThickness="0" AutomationProperties.Name="{Binding CompactPreview}">
+                <Button x:Name="TilePreviewButton" Command="{Binding DetailCommand}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    VerticalContentAlignment="Stretch" Padding="0" Background="Transparent" BorderThickness="0"
+                    AutomationProperties.Name="{Binding CompactPreview}" views:ImageFileTip.FileName="{Binding ImageFileName}">
                     <Grid RowSpacing="6">
                         <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <Grid Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="6">
                             <FontIcon Glyph="{Binding TypeGlyph}" Visibility="{Binding TextVisibility}" FontSize="32" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <Grid Visibility="{Binding ImageVisibility}" views:ThumbnailViewport.Enabled="True">
-                                <Image Source="{Binding Thumbnail}" Stretch="Uniform" Visibility="{Binding ImagePreviewVisibility}"/>
+                            <Grid x:Name="TileImage" Visibility="{Binding ImageVisibility}" views:ThumbnailViewport.Enabled="True" CornerRadius="6">
+                                <Grid.Background>
+                                    <ImageBrush ImageSource="{Binding Thumbnail}" Stretch="UniformToFill" AlignmentY="{Binding ThumbnailAlignment}"/>
+                                </Grid.Background>
                                 <FontIcon Glyph="&#xE8B9;" Visibility="{Binding ImageFailureVisibility}" FontSize="28"
                                     AutomationProperties.Name="{Binding Value, Source={StaticResource L_ImageUnavailable}}"/>
                             </Grid>
                         </Grid>
-                        <StackPanel Grid.Row="1" Margin="4,0" Spacing="1">
-                            <TextBlock Text="{Binding CompactPreview}" views:SearchHighlight.MatchBackground="{ThemeResource AccentButtonBackground}" views:SearchHighlight.MatchForeground="{ThemeResource AccentButtonForeground}" views:SearchHighlight.Query="{Binding SearchQuery}"
-                                FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
-                            <TextBlock Text="{Binding ImagePathLabel}" Visibility="{Binding ImageVisibility}" TextTrimming="CharacterEllipsis"
-                                FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="{Binding ImagePathLabel}"/>
-                        </StackPanel>
+                        <TextBlock x:Name="TileCaption" Grid.Row="1" Margin="4,0" Text="{Binding CompactPreview}"
+                            views:SearchHighlight.MatchBackground="{ThemeResource AccentButtonBackground}" views:SearchHighlight.MatchForeground="{ThemeResource AccentButtonForeground}" views:SearchHighlight.Query="{Binding SearchQuery}"
+                            FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
                     </Grid>
                 </Button>
                 <Grid Grid.Row="1" ColumnSpacing="4">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBlock Margin="4,0,0,0" Text="{Binding ShortDate}" FontSize="11" TextTrimming="CharacterEllipsis"
+                    <TextBlock x:Name="TileDate" Margin="4,0,0,0" Text="{Binding ShortDate}" FontSize="11" TextTrimming="CharacterEllipsis"
                         VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="{Binding Timestamp}"/>
                     <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource RecordActions}" IsTabStop="False" VerticalAlignment="Center"/>
                 </Grid>

@@ -1,4 +1,5 @@
 using ClipFlow.Core;
+using ClipFlow.Services;
 using ClipFlow.ViewModels;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -100,6 +101,11 @@ public static class ThumbnailViewport
         if (ReferenceEquals(previous, row)) return;
         element.SetValue(OwnerProperty, row);
         previous?.ReleaseThumbnail();
-        row?.AcquireThumbnail();
+        if (row is null) return;
+        // Only the list uses an explicitly sized square crop. Other views use the full thumbnail.
+        var pixels = element.Width == element.Height && double.IsFinite(element.Width)
+            ? (int)Math.Ceiling(element.Width * (element.XamlRoot?.RasterizationScale ?? 1d))
+            : ImageService.ThumbnailMaxEdge;
+        row.AcquireThumbnail(pixels);
     }
 }

@@ -15,6 +15,11 @@ if (!OperatingSystem.IsWindows())
     throw new PlatformNotSupportedException("ClipFlow tests use Windows winsqlite3.dll; run on Windows 10 build 19041 or later.");
 // Independent of the checkout location and the caller's working directory.
 var testRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "artifacts", "tests"));
+if (args is ["--sqlite-interrupt", var testId])
+{
+    await StorageChecks.InterruptAsync(testRoot, Guid.ParseExact(testId, "N"));
+    return;
+}
 var parent = Path.Combine(testRoot, Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(parent);
 var passed = 0;
@@ -34,6 +39,12 @@ static (WeakReference Connection, WeakReference Statement) AbandonWriter(string 
 
 try
 {
+    if (args is ["--sqlite-benchmark", var size])
+    {
+        await SqliteBenchmark.RunAsync(parent, int.Parse(size));
+        return;
+    }
+
     var sqliteImports = typeof(NativeSqlite).GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
         .Select(method => method.GetCustomAttribute<DllImportAttribute>())
         .OfType<DllImportAttribute>()
@@ -75,6 +86,29 @@ try
         nextWriter.Execute("CREATE TABLE recovered(id INTEGER)");
         Check(!abandoned.Connection.IsAlive && !abandoned.Statement.IsAlive && nextWriter.Scalar("SELECT COUNT(*) FROM recovered") == 0,
             "finalizing an abandoned statement and connection releases the write lock");
+    }
+
+    var oobeRoot = Path.Combine(parent, "oobe");
+    using (var fresh = new HistoryStore(oobeRoot))
+    {
+        var session = new HistorySession(fresh);
+        await session.InitializeAsync();
+        Check(session.ShouldShowOobe && !session.Settings.HasCompletedOobe, "a new empty database starts onboarding");
+        await session.UpdateSettingsAsync(settings => settings with { HasCompletedOobe = true });
+        Check(!session.ShouldShowOobe && (await fresh.LoadSettingsAsync()).HasCompletedOobe, "dismissing onboarding persists completion");
+    }
+    using (var existing = new HistoryStore(oobeRoot))
+    {
+        var session = new HistorySession(existing);
+        await session.InitializeAsync();
+        Check(!session.ShouldShowOobe && session.Settings.HasCompletedOobe, "completed onboarding stays closed after restart");
+        await existing.ClearAsync(allData: true);
+    }
+    using (var emptyUpgrade = new HistoryStore(oobeRoot))
+    {
+        var session = new HistorySession(emptyUpgrade);
+        await session.InitializeAsync();
+        Check(!session.ShouldShowOobe, "an existing database with no history or settings skips onboarding");
     }
 
     using (var sessionStore = new HistoryStore(Path.Combine(parent, "history-session")))
@@ -692,22 +726,37 @@ try
         db.Execute("INSERT INTO settings VALUES('theme','Dark')");
         db.Execute("PRAGMA user_version=1");
     }
-    await migration.InitializeAsync();
+    var upgradedSession = new HistorySession(migration);
+    await upgradedSession.InitializeAsync();
+    Check(!upgradedSession.ShouldShowOobe, "upgrading a legacy database with history skips onboarding");
     var migrated = await migration.LoadAsync();
     Check(migrated.Count == 2 && migrated[0].Id == "new" && migrated[0].IsFavorite && migrated[0].Text == "legacy", "v1 migration preserves newest content and merges favorite");
     Check(migrated.Single(r => r.Id == "url") is { Kind: ContentKind.Text, IsFavorite: true },
         "schema upgrade leaves saved URLs as text and preserves favorites");
     Check((await migration.LoadSettingsAsync()).Theme == ThemeMode.Dark, "migration preserves settings");
-    using (var db = new NativeSqlite(migration.DatabasePath)) Check(db.Scalar("PRAGMA user_version") == HistoryStore.SchemaVersion, "schema version");
+    var postV1 = await migration.SaveAsync(Text("post-v1-write"), 500);
+    var postV1Found = await migration.FindAsync(postV1.Id);
+    await migration.DeleteAsync(postV1.Id);
+    using (var db = new NativeSqlite(migration.DatabasePath))
+    {
+        Check(db.Scalar("PRAGMA user_version") == HistoryStore.SchemaVersion
+            && postV1.Text == "post-v1-write" && postV1Found?.Text == "post-v1-write"
+            && (string)db.Query("PRAGMA integrity_check")[0][0]! == "ok"
+            && db.Scalar("SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_kind','idx_favorite_pinned','idx_merge_v1')") == 0,
+            "v1 migration updates schema version, removes obsolete indexes, supports post-migration writes and preserves integrity");
+    }
     using var v2 = new HistoryStore(Path.Combine(parent, "v2 migration"));
     Directory.CreateDirectory(v2.ImagesPath);
     File.WriteAllBytes(Path.Combine(v2.ImagesPath, "old.png"), [1, 2, 3]);
     File.WriteAllBytes(Path.Combine(v2.ImagesPath, "old.thumb.png"), [4, 5]);
     using (var db = new NativeSqlite(v2.DatabasePath))
     {
-        db.Execute("CREATE TABLE entries(id TEXT PRIMARY KEY,kind INTEGER NOT NULL,text TEXT,hash TEXT NOT NULL,image_path TEXT,width INTEGER NOT NULL,height INTEGER NOT NULL,created_at INTEGER NOT NULL,copied_at INTEGER NOT NULL,favorite INTEGER NOT NULL,thumbnail_path TEXT)");
+        db.Execute("CREATE TABLE entries(id TEXT PRIMARY KEY,kind INTEGER NOT NULL,text TEXT,hash TEXT NOT NULL,image_path TEXT,width INTEGER NOT NULL DEFAULT 0,height INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,copied_at INTEGER NOT NULL,favorite INTEGER NOT NULL DEFAULT 0,thumbnail_path TEXT)");
         db.Execute("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)");
         db.Execute("CREATE UNIQUE INDEX idx_content ON entries(kind,hash)");
+        db.Execute("CREATE INDEX idx_copied ON entries(copied_at DESC)");
+        db.Execute("CREATE INDEX idx_favorite ON entries(favorite,copied_at DESC)");
+        db.Execute("CREATE INDEX idx_kind ON entries(kind,copied_at DESC)");
         db.Execute("INSERT INTO entries VALUES('text',0,'旧版收藏','text',NULL,0,0,1,2,1,NULL)");
         db.Execute("INSERT INTO entries VALUES('image',1,NULL,'image','images/old.png',2,3,1,3,1,'images/old.thumb.png')");
         db.Execute("INSERT INTO settings VALUES('theme','Dark')");
@@ -718,6 +767,15 @@ try
         && oldRows.Single(r => r.Id == "text").Text == "旧版收藏" && File.Exists(Path.Combine(v2.ImagesPath, "old.png"))
         && File.Exists(Path.Combine(v2.ImagesPath, "old.thumb.png")), "v2 to v3 preserves favorites, text and owned image files");
     Check((await v2.LoadSettingsAsync()) is { Theme: ThemeMode.Dark, Backdrop: BackdropLevel.Strong, FavoriteSort: HistorySortMode.RecentCopy, RecentSort: HistorySortMode.RecentCopy }, "old settings receive compatible backdrop and sort defaults");
+    var postV2 = await v2.SaveAsync(Text("post-v2-write"), 500);
+    using (var db = new NativeSqlite(v2.DatabasePath))
+    {
+        Check(postV2.Text == "post-v2-write" && (await v2.FindAsync(postV2.Id))?.Text == "post-v2-write"
+            && db.Scalar("PRAGMA user_version") == HistoryStore.SchemaVersion
+            && (string)db.Query("PRAGMA integrity_check")[0][0]! == "ok"
+            && db.Scalar("SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_kind','idx_favorite_pinned','idx_merge_v1')") == 0,
+            "v2 migration removes obsolete indexes, supports post-migration writes and preserves integrity");
+    }
     using var favoriteStore = new HistoryStore(Path.Combine(parent, "favorites"));
     await favoriteStore.InitializeAsync();
     var middleFav = await favoriteStore.SaveAsync(Text("Middle"), 500);
@@ -1015,6 +1073,7 @@ try
             "favorite content sort ranks resolve >512-char shared prefixes and preserve case-insensitive copy-time ties");
     }
 
+    await StorageChecks.RunAsync(parent, Check);
     Console.WriteLine($"{passed} checks passed.");
 }
 finally

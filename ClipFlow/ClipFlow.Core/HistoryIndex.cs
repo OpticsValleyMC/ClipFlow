@@ -90,12 +90,17 @@ public sealed class HistoryIndex<T>(Func<T, ClipboardRecord> recordOf, Func<Clip
         if (ids.Count == 0) return;
         if (ids.Count == 1)
         {
-            if (_byId.Remove(ids[0], out var item)) _items.Remove(item);
+            if (_byId.Remove(ids[0], out var item))
+            {
+                _items.Remove(item);
+                Version++;
+            }
             return;
         }
         var removed = ids.ToHashSet(StringComparer.Ordinal);
-        _items.RemoveAll(item => removed.Contains(recordOf(item).Id));
+        var count = _items.RemoveAll(item => removed.Contains(recordOf(item).Id));
         foreach (var id in ids) _byId.Remove(id);
+        if (count > 0) Version++;
     }
 
     public T Upsert(ClipboardRecord record)
@@ -106,12 +111,14 @@ public sealed class HistoryIndex<T>(Func<T, ClipboardRecord> recordOf, Func<Clip
             if (moved) _items.Remove(current);
             update(current, record);
             if (moved) _items.Insert(InsertionIndex(_items, current), current);
+            Version++;
             return current;
         }
 
         var item = create(record);
         _byId.Add(record.Id, item);
         _items.Insert(InsertionIndex(_items, item), item);
+        Version++;
         return item;
     }
 
@@ -123,12 +130,14 @@ public sealed class HistoryIndex<T>(Func<T, ClipboardRecord> recordOf, Func<Clip
             if (moved) _items.Remove(current);
             updatePreview(current, preview);
             if (moved) _items.Insert(InsertionIndex(_items, current), current);
+            Version++;
             return current;
         }
 
         var item = createPreview(preview);
         _byId.Add(preview.Metadata.Id, item);
         _items.Insert(InsertionIndex(_items, item), item);
+        Version++;
         return item;
     }
 

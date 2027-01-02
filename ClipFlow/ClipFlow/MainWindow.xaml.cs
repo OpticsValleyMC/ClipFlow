@@ -31,10 +31,11 @@ public sealed partial class MainWindow : Window
 #endif
     private Task? _exitTask;
     private bool _exiting, _allowClose, _isActive;
-    private bool _dialogOpen;
+    private ContentDialog? _activeDialog;
     public MainWindow()
     {
         InitializeComponent();
+        PageHeader.SizeChanged += (_, args) => SettingsContent.SetHeaderHeight(20 + args.NewSize.Height + 16);
         UiLanguage.BindLanguage(Root);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "ClipFlow.ico"));
         var customTitleBar = WindowCompatibility.UseCustomTitleBar;
@@ -83,10 +84,9 @@ public sealed partial class MainWindow : Window
         _viewModel.HistoryChanged += OnHistoryChanged;
         _viewModel.ConfirmClear = ConfirmClearAsync;
         _viewModel.DetailRequested = ShowDetailAsync;
+        SettingsContent.ShowDialog = ShowModalDialogAsync;
         Root.DataContext = _viewModel;
         Navigation.SelectedItem = RecentItem;
-        Navigation.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) =>
-            PaneFooterText.Visibility = Navigation.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed);
         Root.Loaded += OnLoaded;
         _tray = new TrayService(WinRT.Interop.WindowNative.GetWindowHandle(this), RestoreWindow, OpenSettingsFromTray, () => _ = ExitAsync(),
             () => _viewModel.ToggleRecordingCommand.Execute(null), () => (_viewModel.IsReady, _viewModel.RecordingEnabled),
@@ -111,7 +111,11 @@ public sealed partial class MainWindow : Window
         {
             _isActive = args.WindowActivationState != WindowActivationState.Deactivated;
             AppTitleBar.Opacity = _isActive ? 1 : .7;
-            if (_isActive && !_exiting) _ = RefreshStartupOnActivationAsync();
+            if (_isActive && !_exiting)
+            {
+                HistoryContent.RefreshShortDates();
+                _ = RefreshStartupOnActivationAsync();
+            }
             RefreshShortcutCheck();
         };
     }
@@ -158,6 +162,7 @@ public sealed partial class MainWindow : Window
     private async Task ToggleQuickHistoryAsync()
     {
         if (_exiting || !_viewModel.IsReady || SettingsContent.IsCapturingShortcut) return;
+        if (_isActive && _activeDialog is OobeDialog setup) { setup.UseCurrentShortcut(); return; }
         if (_quickHistory?.IsShowing == true) { _quickHistory.Dismiss(); return; }
         try
         {
@@ -220,6 +225,17 @@ public sealed partial class MainWindow : Window
         await InitializeWindowAsync();
         if (_exiting) return;
         if (_viewModel.IsReady && !_tray.IsAvailable) ShowNotice(L("TrayUnavailable"), true);
+        if (_viewModel.ShouldShowOobe && _activeDialog is null)
+        {
+            try
+            {
+                var dialog = new OobeDialog(_viewModel) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme };
+                _activeDialog = dialog;
+                await dialog.ShowAndCompleteAsync();
+            }
+            catch (IOException ex) { _viewModel.ReportError(ex); }
+            finally { _activeDialog = null; }
+        }
 #if DEBUG
         if (Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") == "quick-check" && Environment.GetEnvironmentVariable("CLIPFLOW_TEST_DATA_ROOT") is not null)
         {
@@ -280,7 +296,6 @@ public sealed partial class MainWindow : Window
     private Task InitializeWindowAsync() => _initialization ??= InitializeCoreAsync();
     private async Task InitializeCoreAsync()
     {
-        PaneFooterText.Visibility = Navigation.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         await _viewModel.InitializeAsync();
         if (!_exiting) await _viewModel.RefreshStartupAsync();
     }
@@ -517,45 +532,38 @@ public sealed partial class MainWindow : Window
         if (error && !_exiting && !IsWindowVisible(WinRT.Interop.WindowNative.GetWindowHandle(this)))
             _tray.ShowNotice("ClipFlow", message, error: true);
     }
-    private async Task<bool> ConfirmClearAsync(bool allData)
+    private async Task<ContentDialogResult> ShowModalDialogAsync(Func<ContentDialog> create)
     {
-        if (_dialogOpen) return false;
-        _dialogOpen = true;
-        try
-        {
-            var dialog = new ContentDialog
-            {
-                XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme,
-                Title = allData ? L("ConfirmClearAllTitle") : L("ConfirmClearHistoryTitle"),
-                Content = allData ? L("ConfirmClearAll") : L("ConfirmClearHistory"),
-                PrimaryButtonText = L("Clear"), CloseButtonText = L("Cancel"), DefaultButton = ContentDialogButton.Close
-            };
-            return await dialog.ShowAsync() == ContentDialogResult.Primary;
-        }
-        finally { _dialogOpen = false; }
+        if (_exiting || _activeDialog is not null) return ContentDialogResult.None;
+        var dialog = create();
+        _activeDialog = dialog;
+        try { return await dialog.ShowAsync(); }
+        finally { _activeDialog = null; }
     }
+    private async Task<bool> ConfirmClearAsync(bool allData) =>
+        await ShowModalDialogAsync(() => new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme,
+            Title = allData ? L("ConfirmClearAllTitle") : L("ConfirmClearHistoryTitle"),
+            Content = allData ? L("ConfirmClearAll") : L("ConfirmClearHistory"),
+            PrimaryButtonText = L("Clear"), CloseButtonText = L("Cancel"), DefaultButton = ContentDialogButton.Close
+        }) == ContentDialogResult.Primary;
     private async Task ShowDetailAsync(RecordViewModel item)
     {
-        if (_dialogOpen) return;
-        _dialogOpen = true;
-        try
+        var action = await ShowModalDialogAsync(() => CreateDetailDialog(item));
+        if (action == ContentDialogResult.None) return;
+        if (item.WebLink is { } address && action == ContentDialogResult.Primary)
         {
-            var dialog = CreateDetailDialog(item);
-            var action = await dialog.ShowAsync();
-            if (item.WebLink is { } address && action == ContentDialogResult.Primary)
+            try
             {
-                try
-                {
-                    var options = new Windows.System.LauncherOptions { IgnoreAppUriHandlers = true };
-                    if (!await Windows.System.Launcher.LaunchUriAsync(address, options))
-                        ShowNotice(L("OpenWebLinkFailed"), true);
-                }
-                catch (System.Runtime.InteropServices.COMException) { ShowNotice(L("OpenWebLinkFailed"), true); }
+                var options = new Windows.System.LauncherOptions { IgnoreAppUriHandlers = true };
+                if (!await Windows.System.Launcher.LaunchUriAsync(address, options))
+                    ShowNotice(L("OpenWebLinkFailed"), true);
             }
-            else if (action == ContentDialogResult.Primary || action == ContentDialogResult.Secondary)
-                await _viewModel.CopyAsync(item);
+            catch (System.Runtime.InteropServices.COMException) { ShowNotice(L("OpenWebLinkFailed"), true); }
         }
-        finally { _dialogOpen = false; }
+        else if (action == ContentDialogResult.Primary || action == ContentDialogResult.Secondary)
+            await _viewModel.CopyAsync(item);
     }
     private ContentDialog CreateDetailDialog(RecordViewModel item)
     {

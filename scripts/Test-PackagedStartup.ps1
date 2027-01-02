@@ -1,4 +1,5 @@
 param(
+    [string]$WorkDirectory,
     [switch]$AllowDesktopInteraction,
     [switch]$AllowClipboardOverwrite,
     [switch]$CaptureDesktopScreenshots
@@ -10,8 +11,8 @@ Assert-ClipFlowDesktopOptIn -Allowed:$AllowDesktopInteraction
 $repoPath=Split-Path $PSScriptRoot -Parent
 $testName='OpticsValley.ClipFlow.StartupAcceptance'
 if(Get-AppxPackage -Name $testName){throw 'An acceptance package with this identity already exists; inspect/remove it before testing.'}
-$testPath=Join-Path $repoPath ('artifacts/startup-package-'+[Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $testPath | Out-Null
+$testPath=if($WorkDirectory){[IO.Path]::GetFullPath($WorkDirectory)}else{[IO.Path]::GetFullPath((Join-Path $repoPath ('artifacts/startup-package-'+[Guid]::NewGuid().ToString('N'))))}
+New-Item -ItemType Directory -Path $testPath -Force | Out-Null
 [xml]$manifest=Get-Content -LiteralPath (Join-Path $repoPath 'ClipFlow/ClipFlow/Package.appxmanifest') -Encoding utf8
 $manifest.Package.Identity.Name=$testName
 $manifest.Package.Identity.Publisher='CN=OpticsValley'

@@ -13,6 +13,9 @@ internal sealed class HistoryViewState
     private Dictionary<string, string> _matches = new(StringComparer.Ordinal);
     private Dictionary<string, ContentSortRank> _contentSortRanks = new(StringComparer.Ordinal);
     private CancellationTokenSource? _searchCancellation;
+    // Merge committed changes into an in-flight read snapshot instead of restarting a
+    // full scan on every copy. Values are bounded match previews; null means removed.
+    private Dictionary<string, string?>? _searchUpdates;
     private CancellationTokenSource? _sortRankCancellation;
 
     public HistoryViewState(MainViewModel owner)
@@ -31,16 +34,49 @@ internal sealed class HistoryViewState
     public RecordViewModel? Find(string id) => _index.Find(id);
     public ClipboardRecord? FindCurrent(string id) => _index.Revision == owner.Store.Revision ? Find(id)?.Record : null;
     public bool IsCurrent => _index.Revision == owner.Store.Revision;
+#if DEBUG
+    internal Func<Task>? BeforeSortRankCommitForTest { get; set; }
+    internal Func<IReadOnlyList<string>, CancellationToken, Task<Dictionary<string, string?>>>? LoadTextsOverrideForTest { get; set; }
+    internal int StaleSortRetryCountForTest { get; private set; }
+    internal long IndexVersionForTest => _index.Version;
+    internal int IndexCountForTest => _index.Items.Count;
+    internal void ClearContentSortRanksForTest() => _contentSortRanks.Clear();
+#endif
 
-    public async Task ReloadAsync()
+    public async Task ReloadAsync(HistoryChange? pendingChange = null)
     {
+        CancelPendingWork();
         var revision = owner.Store.Revision;
         var records = await owner.Store.LoadHistoryIndexAsync();
         owner.ClearDeferredCopyMoves();
         _index.Replace(records, revision, preview => new RecordViewModel(preview, owner), (item, preview) => item.Update(preview));
+        if (AppliedSearch.Length > 0)
+        {
+            foreach (var id in _matches.Keys.Where(id => _index.Find(id) is null).ToArray())
+                _matches.Remove(id);
+            if (pendingChange?.Updated is { } updated && _index.Find(updated.Id) is not null)
+                UpdateSearchMatch(updated);
+        }
         CancelSortRefresh();
-        await RefreshContentSortRanksAsync();
-        Filter(refreshSearch: true);
+        var sortRanksFailed = false;
+        try
+        {
+            if (await RefreshContentSortRanksAsync(owner.ShutdownToken) == SortRankRefreshResult.Canceled)
+            {
+                _contentSortRanks.Clear();
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            _contentSortRanks.Clear();
+            if (owner.ShutdownToken.IsCancellationRequested) return;
+            owner.ReportError(ex);
+            sortRanksFailed = true;
+        }
+        if (owner.Search.Length > 0 && owner.IsReady)
+            UpdateVisibleRecords(scheduleSortRefresh: false);
+        Filter(refreshSearch: true, scheduleSortRefresh: !sortRanksFailed);
     }
 
     public void SyncDeferredRevision(long previousRevision, long revision)
@@ -59,15 +95,14 @@ internal sealed class HistoryViewState
         var synchronized = true;
         if (change.Cleared)
         {
-            CancelSortRefresh();
+            CancelPendingWork();
             _contentSortRanks.Clear();
             _index.Replace([], change.Revision);
-            _matches.Clear();
-            Records.Clear();
+            ApplySearch(owner.Search, new Dictionary<string, string>(StringComparer.Ordinal));
         }
         else if (_index.Revision != change.PreviousRevision || owner.Store.Revision != change.Revision)
         {
-            try { await ReloadAsync(); }
+            try { await ReloadAsync(change); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 synchronized = false;
@@ -89,7 +124,11 @@ internal sealed class HistoryViewState
         var single = ids.Count == 1 ? _index.Find(ids[0]) : null;
         var removedRanked = ids.Any(_contentSortRanks.ContainsKey);
         _index.Remove(ids);
-        foreach (var id in ids) _matches.Remove(id);
+        foreach (var id in ids)
+        {
+            _matches.Remove(id);
+            if (_searchUpdates is not null) _searchUpdates[id] = null;
+        }
         if (single is not null) Records.Remove(single);
         else if (ids.Count > 1)
         {
@@ -102,8 +141,21 @@ internal sealed class HistoryViewState
         {
             if (removedRanked)
             {
-                var ranksChanged = await RefreshContentSortRanksAsync();
-                if (ranksChanged && owner.SortMode == HistorySortMode.Content) UpdateVisibleRecords();
+                CancelSortRefresh();
+                try
+                {
+                    var result = await RefreshContentSortRanksAsync(owner.ShutdownToken);
+                    if (result == SortRankRefreshResult.Changed && owner.SortMode == HistorySortMode.Content) UpdateVisibleRecords();
+                    else if (result == SortRankRefreshResult.Stale && owner.SortMode == HistorySortMode.Content && HasMissingContentSortRanks())
+                        ScheduleContentSortRefresh();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    _contentSortRanks.Clear();
+                    if (owner.ShutdownToken.IsCancellationRequested) return;
+                    owner.ReportError(ex);
+                    if (owner.SortMode == HistorySortMode.Content) UpdateVisibleRecords(scheduleSortRefresh: false);
+                }
             }
             return;
         }
@@ -117,21 +169,37 @@ internal sealed class HistoryViewState
         if (respectDeferredMove && _index.Find(record.Id) is { } existing && owner.TryUpdateDeferredCopy(preview))
             preview = preview with { Metadata = record with { CopiedAt = existing.Record.CopiedAt } };
 
-        if (AppliedSearch.Length > 0 && change.Updated?.Text is { } fullText)
-        {
-            var match = HistorySearch.Match(change.Updated, AppliedSearch);
-            if (match < 0) _matches.Remove(record.Id);
-            else _matches[record.Id] = TextPreview.Create(fullText, match);
-        }
+        UpdateSearchMatch(change.Updated);
         var item = _index.Upsert(preview, p => new RecordViewModel(p, owner), (current, p) => current.Update(p));
         if (removedRanked || _contentSortRanks.ContainsKey(item.Id)
-            || (NeedsContentRank(item) && item.ContentSortBucketKey is not null))
+            || (NeedsContentRank(item) && HasCollidingContentSortBucket(item)))
         {
-            var ranksChanged = await RefreshContentSortRanksAsync();
-            if (ranksChanged && owner.SortMode == HistorySortMode.Content)
+            CancelSortRefresh();
+            try
             {
-                UpdateVisibleRecords();
-                return;
+                var result = await RefreshContentSortRanksAsync(owner.ShutdownToken);
+                if (result == SortRankRefreshResult.Canceled)
+                {
+                    if (owner.ShutdownToken.IsCancellationRequested) return;
+                }
+                else if (result == SortRankRefreshResult.Changed && owner.SortMode == HistorySortMode.Content)
+                {
+                    UpdateVisibleRecords();
+                    return;
+                }
+                else if (result == SortRankRefreshResult.Stale && owner.SortMode == HistorySortMode.Content && HasMissingContentSortRanks())
+                    ScheduleContentSortRefresh();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                _contentSortRanks.Clear();
+                if (owner.ShutdownToken.IsCancellationRequested) return;
+                owner.ReportError(ex);
+                if (owner.SortMode == HistorySortMode.Content)
+                {
+                    UpdateVisibleRecords(scheduleSortRefresh: false);
+                    return;
+                }
             }
         }
         if (!MatchesFilter(item)) { Records.Remove(item); return; }
@@ -140,6 +208,23 @@ internal sealed class HistoryViewState
         var index = _index.InsertionIndex(Records, item, CompareVisible, from);
         if (from < 0) Records.Insert(index, item);
         else if (from != index) Records.Move(from, index);
+    }
+
+    private void UpdateSearchMatch(ClipboardRecord? updated)
+    {
+        if (updated?.Text is not { } fullText) return;
+        string? MatchPreview(string query)
+        {
+            var match = HistorySearch.Match(updated, query);
+            return match < 0 ? null : TextPreview.Create(fullText, match);
+        }
+        if (AppliedSearch.Length > 0)
+        {
+            if (MatchPreview(AppliedSearch) is { } match) _matches[updated.Id] = match;
+            else _matches.Remove(updated.Id);
+        }
+        if (_searchUpdates is not null)
+            _searchUpdates[updated.Id] = owner.Search == AppliedSearch ? _matches.GetValueOrDefault(updated.Id) : MatchPreview(owner.Search);
     }
 
     public HistoryPage? GetCachedRecentPage() => owner.HasDeferredCopyMoves ? null : _index.RecentPage(owner.Store.Revision);
@@ -153,37 +238,40 @@ internal sealed class HistoryViewState
         return page;
     }
 
-    public void Filter(bool debounce = false, bool refreshSearch = false)
+    public void Filter(bool debounce = false, bool refreshSearch = false, bool scheduleSortRefresh = true)
     {
         CancelSearch();
-        if (owner.Search.Length == 0)
-            ApplySearch("", new Dictionary<string, string>(StringComparer.Ordinal));
+        if (owner.Search.Length == 0 || !owner.IsReady)
+            ApplySearch("", new Dictionary<string, string>(StringComparer.Ordinal), scheduleSortRefresh);
         else if (!refreshSearch && owner.Search == AppliedSearch)
-            UpdateVisibleRecords();
-        else
+            UpdateVisibleRecords(scheduleSortRefresh);
+        else if (!owner.ShutdownToken.IsCancellationRequested)
         {
-            _searchCancellation = new CancellationTokenSource();
-            _ = SearchAsync(owner.Search, debounce, _searchCancellation.Token);
+            _searchCancellation = CancellationTokenSource.CreateLinkedTokenSource(owner.ShutdownToken);
+            _ = SearchAsync(owner.Search, debounce, _searchCancellation.Token, scheduleSortRefresh);
         }
     }
 
-    private async Task SearchAsync(string query, bool debounce, CancellationToken token)
+    private async Task SearchAsync(string query, bool debounce, CancellationToken token, bool scheduleSortRefresh = true)
     {
         try
         {
             if (debounce) await Task.Delay(150, token);
-            while (!token.IsCancellationRequested)
+            token.ThrowIfCancellationRequested();
+            var updates = _searchUpdates = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var matches = await owner.Store.SearchIndexAsync(query, token);
+            token.ThrowIfCancellationRequested();
+            foreach (var (id, preview) in updates)
             {
-                var version = _index.Version;
-                var matches = await owner.Store.SearchIndexAsync(query, token);
-                token.ThrowIfCancellationRequested();
-                if (version != _index.Version) continue;
-                ApplySearch(query, matches);
-                return;
+                if (preview is null) matches.Remove(id);
+                else matches[id] = preview;
             }
+            ApplySearch(query, matches, scheduleSortRefresh);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex) { owner.ReportError(ex); }
+        catch (ObjectDisposedException) when (owner.ShutdownToken.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { owner.ReportError(ex); }
+        finally { if (!token.IsCancellationRequested) _searchUpdates = null; }
     }
 
     public void CancelSearch()
@@ -191,20 +279,39 @@ internal sealed class HistoryViewState
         _searchCancellation?.Cancel();
         _searchCancellation?.Dispose();
         _searchCancellation = null;
+        _searchUpdates = null;
+    }
+
+    public void CancelPendingWork()
+    {
+        CancelSearch();
         CancelSortRefresh();
     }
 
     private void CancelSortRefresh()
     {
-        _sortRankCancellation?.Cancel();
-        _sortRankCancellation?.Dispose();
+        var cts = _sortRankCancellation;
         _sortRankCancellation = null;
+        if (cts is null) return;
+        cts.Cancel();
+        cts.Dispose();
     }
 
     public async Task RefreshContentSortAsync()
     {
         CancelSortRefresh();
-        await RefreshContentSortRanksAsync();
+        try
+        {
+            if (await RefreshContentSortRanksAsync(owner.ShutdownToken) == SortRankRefreshResult.Canceled) return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            _contentSortRanks.Clear();
+            if (owner.ShutdownToken.IsCancellationRequested) return;
+            owner.ReportError(ex);
+            Filter(scheduleSortRefresh: false);
+            return;
+        }
         Filter();
     }
 
@@ -212,27 +319,40 @@ internal sealed class HistoryViewState
     {
         foreach (var item in _index.Items) item.RefreshLanguage();
         CancelSortRefresh();
-        await RefreshContentSortRanksAsync();
+        try
+        {
+            if (await RefreshContentSortRanksAsync(owner.ShutdownToken) == SortRankRefreshResult.Canceled) return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            _contentSortRanks.Clear();
+            if (owner.ShutdownToken.IsCancellationRequested) return;
+            owner.ReportError(ex);
+            if (owner.SortMode == HistorySortMode.Content) Filter(scheduleSortRefresh: false);
+            return;
+        }
         if (owner.SortMode == HistorySortMode.Content) Filter();
     }
 
-    private void ApplySearch(string query, Dictionary<string, string> matches)
+    private void ApplySearch(string query, Dictionary<string, string> matches, bool scheduleSortRefresh = true)
     {
         var refreshPreviews = query.Length > 0 || AppliedSearch.Length > 0;
         AppliedSearch = query;
         _matches = matches;
-        UpdateVisibleRecords();
+        UpdateVisibleRecords(scheduleSortRefresh);
         if (refreshPreviews) owner.NotifySearchApplied();
     }
 
-    private void UpdateVisibleRecords()
+    private void UpdateVisibleRecords(bool scheduleSortRefresh = true)
     {
         var filtered = _index.Items.Where(MatchesFilter).ToList();
-        if (owner.IsFavoritesPage || owner.SortMode != HistorySortMode.RecentCopy)
+        if (!owner.IsFavoritesPage && owner.SortMode == HistorySortMode.OldestCopy)
+            filtered.Reverse(); // The recent index is already descending on both time and ID.
+        else if (owner.IsFavoritesPage || owner.SortMode == HistorySortMode.Content)
             filtered.Sort(CompareVisible);
         _visible.ReplaceWith(filtered);
         owner.RefreshHistorySummary();
-        if (owner.SortMode == HistorySortMode.Content && HasMissingContentSortRanks())
+        if (scheduleSortRefresh && owner.SortMode == HistorySortMode.Content && HasMissingContentSortRanks())
             ScheduleContentSortRefresh();
     }
 
@@ -268,6 +388,20 @@ internal sealed class HistoryViewState
         return tied;
     }
 
+    private bool HasCollidingContentSortBucket(RecordViewModel item)
+    {
+        if (item.ContentSortBucketKey is not { } key) return false;
+        var comparer = StringComparer.CurrentCultureIgnoreCase;
+        foreach (var other in _index.Items)
+        {
+            if (ReferenceEquals(other, item) || !NeedsContentRank(other)) continue;
+            if (!item.IsSortTextTruncated && !other.IsSortTextTruncated) continue;
+            if (other.ContentSortBucketKey is { } otherKey && comparer.Equals(key, otherKey))
+                return true;
+        }
+        return false;
+    }
+
     private bool HasMissingContentSortRanks()
     {
         foreach (var bucket in CollectContentSortBuckets())
@@ -282,30 +416,56 @@ internal sealed class HistoryViewState
 
     private void ScheduleContentSortRefresh()
     {
-        CancelSortRefresh();
-        _sortRankCancellation = new CancellationTokenSource();
-        _ = RefreshContentSortInBackgroundAsync(_sortRankCancellation.Token);
+        if (_sortRankCancellation is not null || owner.ShutdownToken.IsCancellationRequested) return;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(owner.ShutdownToken);
+        _sortRankCancellation = cts;
+        _ = RefreshContentSortInBackgroundAsync(cts, cts.Token);
     }
 
-    private async Task RefreshContentSortInBackgroundAsync(CancellationToken token)
+    private enum SortRankRefreshResult { Unchanged, Changed, Stale, Canceled }
+
+    private async Task RefreshContentSortInBackgroundAsync(CancellationTokenSource cts, CancellationToken token)
     {
         try
         {
-            var changed = await RefreshContentSortRanksAsync(token);
-            if (!token.IsCancellationRequested && changed && owner.SortMode == HistorySortMode.Content)
-                UpdateVisibleRecords();
+            while (!token.IsCancellationRequested && owner.SortMode == HistorySortMode.Content)
+            {
+                var result = await RefreshContentSortRanksAsync(token);
+                if (token.IsCancellationRequested || result == SortRankRefreshResult.Canceled) return;
+                if (result == SortRankRefreshResult.Stale)
+                {
+                    if (!HasMissingContentSortRanks()) return;
+#if DEBUG
+                    StaleSortRetryCountForTest++;
+#endif
+                    continue;
+                }
+                if (result == SortRankRefreshResult.Changed && owner.SortMode == HistorySortMode.Content)
+                    UpdateVisibleRecords();
+                return;
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex) { owner.ReportError(ex); }
+        catch (ObjectDisposedException) when (owner.ShutdownToken.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { owner.ReportError(ex); }
+        finally
+        {
+            if (ReferenceEquals(_sortRankCancellation, cts))
+            {
+                _sortRankCancellation = null;
+                cts.Dispose();
+            }
+        }
     }
 
-    private async Task<bool> RefreshContentSortRanksAsync(CancellationToken token = default)
+    private async Task<SortRankRefreshResult> RefreshContentSortRanksAsync(CancellationToken token)
     {
+        if (token.IsCancellationRequested) return SortRankRefreshResult.Canceled;
         if (owner.Settings.FavoriteSort != HistorySortMode.Content && owner.Settings.RecentSort != HistorySortMode.Content)
         {
             var hadRanks = _contentSortRanks.Count > 0;
             _contentSortRanks.Clear();
-            return hadRanks;
+            return hadRanks ? SortRankRefreshResult.Changed : SortRankRefreshResult.Unchanged;
         }
 
         var buckets = CollectContentSortBuckets();
@@ -313,36 +473,64 @@ internal sealed class HistoryViewState
         {
             var hadRanks = _contentSortRanks.Count > 0;
             _contentSortRanks.Clear();
-            return hadRanks;
+            return hadRanks ? SortRankRefreshResult.Changed : SortRankRefreshResult.Unchanged;
         }
 
-        var idsToLoad = buckets
-            .SelectMany(bucket => bucket)
-            .Where(item => item.IsSortTextTruncated)
-            .Select(item => item.Id)
-            .ToList();
+        // Do not hand mutable view models to a worker. Resolve large tied texts and
+        // culture-sensitive comparisons away from the dispatcher, then check the version.
+        var snapshot = buckets.Select(bucket => bucket.Select(item =>
+            (item.Id, item.IsSortTextTruncated, item.SortText)).ToArray()).ToArray();
         var version = _index.Version;
-        var texts = await owner.Store.LoadTextsAsync(idsToLoad, token);
-        if (token.IsCancellationRequested || version != _index.Version) return false;
-
-        var resolvedBuckets = new List<IReadOnlyList<(string Id, string Text)>>(buckets.Count);
-        foreach (var bucket in buckets)
+#if DEBUG
+        var loadTextsOverride = LoadTextsOverrideForTest;
+        var beforeCommit = BeforeSortRankCommitForTest;
+#endif
+        Dictionary<string, ContentSortRank> next;
+        try
         {
-            var entries = new List<(string Id, string Text)>(bucket.Count);
-            foreach (var item in bucket)
+            next = await Task.Run(async () =>
             {
-                var fullText = item.IsSortTextTruncated && texts.TryGetValue(item.Id, out var loaded) && loaded is not null
-                    ? loaded.TrimStart()
-                    : item.SortText ?? "";
-                entries.Add((item.Id, fullText));
-            }
-            resolvedBuckets.Add(entries);
+                var ranks = new Dictionary<string, ContentSortRank>(StringComparer.Ordinal);
+                var bucketId = 0;
+                foreach (var bucket in snapshot)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var ids = bucket.Where(item => item.IsSortTextTruncated).Select(item => item.Id).ToArray();
+#if DEBUG
+                    var texts = loadTextsOverride is not null
+                        ? await loadTextsOverride(ids, token).ConfigureAwait(false)
+                        : await owner.Store.LoadTextsAsync(ids, token).ConfigureAwait(false);
+#else
+                    var texts = await owner.Store.LoadTextsAsync(ids, token).ConfigureAwait(false);
+#endif
+                    token.ThrowIfCancellationRequested();
+                    var resolved = bucket.Select(item => (item.Id,
+                        item.IsSortTextTruncated && texts.TryGetValue(item.Id, out var text) && text is not null
+                            ? text.TrimStart() : item.SortText!)).ToArray();
+                    bucketId++;
+                    foreach (var (id, rank) in HistoryOrdering.BuildContentSortRanks([resolved]))
+                        ranks[id] = new ContentSortRank(bucketId, rank.Rank);
+                }
+                token.ThrowIfCancellationRequested();
+#if DEBUG
+                if (beforeCommit is not null) await beforeCommit().ConfigureAwait(false);
+#endif
+                return ranks;
+            }, token);
         }
-
-        var next = HistoryOrdering.BuildContentSortRanks(resolvedBuckets);
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return SortRankRefreshResult.Canceled;
+        }
+        catch (ObjectDisposedException) when (owner.ShutdownToken.IsCancellationRequested)
+        {
+            return SortRankRefreshResult.Canceled;
+        }
+        if (token.IsCancellationRequested) return SortRankRefreshResult.Canceled;
+        if (version != _index.Version) return SortRankRefreshResult.Stale;
         var changed = !RanksEqual(_contentSortRanks, next);
         _contentSortRanks = next;
-        return changed;
+        return changed ? SortRankRefreshResult.Changed : SortRankRefreshResult.Unchanged;
     }
 
     private static bool RanksEqual(Dictionary<string, ContentSortRank> left, Dictionary<string, ContentSortRank> right)

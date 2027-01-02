@@ -5,7 +5,7 @@ namespace ClipFlow.Core;
 
 public sealed class HistoryStore : IDisposable
 {
-    public const int SchemaVersion = 5;
+    public const int SchemaVersion = 6;
     public string RootPath { get; }
     public string DatabasePath => Path.Combine(RootPath, "history.db");
     public string ImagesPath => Path.Combine(RootPath, "images");
@@ -20,6 +20,7 @@ public sealed class HistoryStore : IDisposable
     private long _revision;
     public long Revision => Interlocked.Read(ref _revision);
     public bool CleanupPending => Volatile.Read(ref _cleanupPending);
+    internal Action? SearchRowVisitedForTest { get; set; }
     public HistoryStore(string rootPath) => RootPath = Path.GetFullPath(rootPath);
 
     private Task<T> RunAsync<T>(Func<NativeSqlite, T> work, CancellationToken cancellationToken = default) =>
@@ -40,21 +41,25 @@ public sealed class HistoryStore : IDisposable
         finally { _gate.Release(); }
     }
 
+    // True only when this call created the empty history schema, never for an upgrade.
     public Task<bool> InitializeAsync() => RunSerializedAsync(Initialize);
 
     private bool Initialize()
     {
+        var created = false;
         if (_database is null)
         {
             Directory.CreateDirectory(RootPath);
             var db = new NativeSqlite(DatabasePath);
             try
             {
+                if (db.Scalar("PRAGMA user_version") > SchemaVersion)
+                    throw new InvalidDataException(L("DbNewerVersion"));
                 db.Execute("PRAGMA journal_mode=WAL");
                 db.Execute("PRAGMA synchronous=FULL");
                 // Cover every deletion on the writer, including migration and retention pruning.
                 db.Execute("PRAGMA secure_delete=ON");
-                Migrate(db);
+                created = Migrate(db);
                 Directory.CreateDirectory(ImagesPath);
             }
             catch
@@ -67,16 +72,21 @@ public sealed class HistoryStore : IDisposable
         HistoryChanged();
         _scanOrphans = true;
         RetryCleanup(_database);
-        return true;
+        return created;
     }
 
-    private static void Migrate(NativeSqlite db)
+    private static bool Migrate(NativeSqlite db)
     {
-        var version = db.Scalar("PRAGMA user_version");
-        if (version > SchemaVersion) throw new InvalidDataException(L("DbNewerVersion"));
-        // Each migration and its version update commit together. Never delete/recreate a failed database.
+        var initial = db.Scalar("PRAGMA user_version");
+        if (initial > SchemaVersion) throw new InvalidDataException(L("DbNewerVersion"));
+        if (initial == SchemaVersion) return false;
+        // Read the version under the write lock: another opener may just have upgraded it.
+        var created = false;
         db.Transaction(() =>
         {
+            var version = db.Scalar("PRAGMA user_version");
+            if (version > SchemaVersion) throw new InvalidDataException(L("DbNewerVersion"));
+            created = version == 0;
             if (version < 1)
             {
                 db.Execute("CREATE TABLE entries(id TEXT PRIMARY KEY, kind INTEGER NOT NULL, text TEXT, hash TEXT NOT NULL, image_path TEXT, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, copied_at INTEGER NOT NULL, favorite INTEGER NOT NULL DEFAULT 0)");
@@ -86,27 +96,24 @@ public sealed class HistoryStore : IDisposable
             if (version < 2)
             {
                 db.Execute("ALTER TABLE entries ADD COLUMN thumbnail_path TEXT");
+                // Support the correlated legacy lookups before idx_content can be made unique.
+                db.Execute("CREATE INDEX idx_merge_v1 ON entries(kind,hash,copied_at DESC)");
                 // Merge possible v1 duplicates while preserving favorite status on the newest row.
                 db.Execute("UPDATE entries SET favorite=(SELECT MAX(e.favorite) FROM entries e WHERE e.kind=entries.kind AND e.hash=entries.hash)");
                 db.Execute("DELETE FROM entries WHERE rowid NOT IN (SELECT (SELECT e.rowid FROM entries e WHERE e.kind=g.kind AND e.hash=g.hash ORDER BY e.copied_at DESC,e.rowid DESC LIMIT 1) FROM entries g GROUP BY g.kind,g.hash)");
+                db.Execute("DROP INDEX idx_merge_v1");
                 db.Execute("CREATE UNIQUE INDEX idx_content ON entries(kind,hash)");
-                db.Execute("CREATE INDEX idx_copied ON entries(copied_at DESC)");
-                db.Execute("CREATE INDEX idx_favorite ON entries(favorite,copied_at DESC)");
-                db.Execute("CREATE INDEX idx_kind ON entries(kind,copied_at DESC)");
                 db.Execute("PRAGMA user_version=2");
             }
             if (version < 3)
             {
                 db.Execute("ALTER TABLE entries ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
-                db.Execute("CREATE INDEX idx_favorite_pinned ON entries(favorite,pinned DESC,copied_at DESC)");
                 db.Execute("PRAGMA user_version=3");
             }
             if (version < 4)
             {
                 db.Execute("DROP INDEX IF EXISTS idx_copied");
-                db.Execute("DROP INDEX IF EXISTS idx_favorite");
                 db.Execute("CREATE INDEX idx_copied ON entries(copied_at DESC,id DESC)");
-                db.Execute("CREATE INDEX idx_favorite ON entries(favorite,copied_at DESC,id DESC)");
                 db.Execute("PRAGMA user_version=4");
             }
             if (version < 5)
@@ -114,16 +121,25 @@ public sealed class HistoryStore : IDisposable
                 db.Execute("ALTER TABLE entries ADD COLUMN formats TEXT");
                 db.Execute("PRAGMA user_version=5");
             }
+            if (version < 6)
+            {
+                // The picker needs idx_favorite without pinned in its sort key. Retention only
+                // needs ordinary rows, in exactly the same tie order as the history cursor.
+                db.Execute("DROP INDEX IF EXISTS idx_favorite_pinned");
+                db.Execute("DROP INDEX IF EXISTS idx_kind");
+                db.Execute("DROP INDEX IF EXISTS idx_favorite");
+                db.Execute("CREATE INDEX idx_favorite ON entries(favorite,copied_at DESC,id DESC) WHERE favorite=1");
+                db.Execute("CREATE INDEX idx_ordinary ON entries(favorite,pinned,copied_at DESC,id DESC) WHERE favorite=0 AND pinned=0");
+                db.Execute("CREATE INDEX idx_images ON entries(image_path,thumbnail_path) WHERE image_path IS NOT NULL OR thumbnail_path IS NOT NULL");
+                db.Execute("PRAGMA user_version=6");
+            }
         });
+        return created;
     }
 
     private const string MetadataColumns = "hash,image_path,thumbnail_path,width,height,created_at,copied_at,favorite,pinned";
     private const string Columns = "id,kind,text," + MetadataColumns + ",formats";
-    private static readonly string PreviewSelect =
-        $"SELECT id,kind,CASE WHEN text IS NOT NULL THEN clipflow_search(text,2) END,{MetadataColumns}," +
-        $"CASE WHEN kind IN ({(int)ContentKind.Files},{(int)ContentKind.Image}) THEN formats END," +
-        $"CASE WHEN kind={(int)ContentKind.Text} AND text IS NOT NULL THEN clipflow_search(text,1) END," +
-        "CASE WHEN text IS NOT NULL THEN clipflow_search(text,3) ELSE 0 END FROM entries";
+    private const string PreviewSelect = "SELECT " + Columns + " FROM entries";
 
     private static ContentKind StoredKind(long kind) => kind switch
     {
@@ -150,22 +166,40 @@ public sealed class HistoryStore : IDisposable
             (long)r[10]! != 0, (long)r[11]! != 0, formats, corrupted);
     }
 
-    private static HistoryPreview PreviewRow(object?[] r)
+    private static ClipboardRecord Metadata(NativeSqlite.RowView row)
     {
-        var record = Record(r);
-        var link = r[13] is string url ? new Uri(url) : null;
-        var length = (int)(long)r[14]!;
-        return new(record with { Text = null }, record.Text, link, length);
+        var kind = StoredKind(row.Integer(1));
+        var formats = TryDeserializeFormats(kind is ContentKind.Image or ContentKind.Files ? row.Text(12) : null, kind, out var corrupted);
+        return new(row.Text(0)!, kind, null, row.Text(3)!, row.Text(4), row.Text(5),
+            (int)row.Integer(6), (int)row.Integer(7), DateTimeOffset.FromUnixTimeMilliseconds(row.Integer(8)),
+            DateTimeOffset.FromUnixTimeMilliseconds(row.Integer(9)), row.Integer(10) != 0, row.Integer(11) != 0, formats, corrupted);
     }
 
-    private static HistoryPreview? ReadPreviewById(NativeSqlite db, string id) =>
-        db.QueryWithTextFunctions(PreviewSelect + " WHERE id=?", id).Select(PreviewRow).SingleOrDefault();
+    private static HistoryPreview PreviewRow(NativeSqlite.RowView row)
+    {
+        var metadata = Metadata(row);
+        if (row.IsNull(2)) return new HistoryPreview(metadata, null);
+        var text = row.TextSpan(2);
+        return new HistoryPreview(metadata, TextPreview.Create(text, 0),
+            metadata.Kind == ContentKind.Text ? ClipboardFormats.GetWebLink(text) : null, text.Length);
+    }
+
+    private static HistoryPreview? ReadPreviewById(NativeSqlite db, string id)
+    {
+        HistoryPreview? preview = null;
+        db.VisitRows(PreviewSelect + " WHERE id=?", row => preview = PreviewRow(row), id);
+        return preview;
+    }
 
     public Task<List<ClipboardRecord>> LoadAsync() => RunAsync(db => db.Query($"SELECT {Columns} FROM entries ORDER BY copied_at DESC,id DESC").Select(Record).ToList());
 
     // Keep only bounded previews, link flags, text length, and image/file metadata in the main index.
     public Task<List<HistoryPreview>> LoadHistoryIndexAsync() => RunAsync(db =>
-        db.QueryWithTextFunctions(PreviewSelect + " ORDER BY copied_at DESC,id DESC").Select(PreviewRow).ToList());
+    {
+        var previews = new List<HistoryPreview>();
+        db.VisitRows(PreviewSelect + " ORDER BY copied_at DESC,id DESC", row => previews.Add(PreviewRow(row)));
+        return previews;
+    });
 
     public Task<ClipboardRecord?> FindAsync(string id) => RunAsync(db =>
         db.Query($"SELECT {Columns} FROM entries WHERE id=?", id).Select(Record).SingleOrDefault());
@@ -208,22 +242,20 @@ public sealed class HistoryStore : IDisposable
             ? Task.FromResult(new Dictionary<string, string>(StringComparer.Ordinal))
             : RunSearchAsync(db =>
             {
-                const string sql = """
-                    SELECT id, preview
-                    FROM (
-                        SELECT id, clipflow_search(text, 0) AS preview
-                        FROM entries WHERE text IS NOT NULL
-                        ORDER BY copied_at DESC, id DESC LIMIT -1
-                    )
-                    WHERE preview IS NOT NULL
-                    """;
-                var rows = db.Search(sql, query, cancellationToken);
-                var matches = new Dictionary<string, string>(rows.Count, StringComparer.Ordinal);
-                foreach (var row in rows)
+                // Visible order is supplied by HistoryIndex. A table scan avoids a secondary
+                // index lookup per row, and only matches need a managed ID and preview.
+                var matches = new Dictionary<string, string>(StringComparer.Ordinal);
+                var onRowVisited = SearchRowVisitedForTest;
+                db.VisitRows("SELECT id,text FROM entries", row =>
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    matches[(string)row[0]!] = (string)row[1]!;
-                }
+                    cancellationToken.ThrowIfCancellationRequested(); // Also interrupt long runs of image-only rows.
+                    onRowVisited?.Invoke();
+                    if (row.IsNull(1)) return;
+                    var text = row.TextSpan(1);
+                    var match = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+                    if (match >= 0) matches.Add(row.Text(0)!, TextPreview.Create(text, match));
+                });
+                cancellationToken.ThrowIfCancellationRequested();
                 return matches;
             }, cancellationToken);
 
@@ -304,17 +336,18 @@ public sealed class HistoryStore : IDisposable
             // Determine completeness before dropping a partial character that could end a URL.
             var prefix = (byte[]?)row[2];
             var decoded = prefix is null ? null : DecodePreview(prefix);
-            if (prefix is { Length: > PreviewBytes } && string.IsNullOrWhiteSpace(decoded))
+            if (prefix is { Length: > PreviewBytes } && decoded is not null
+                && decoded.AsSpan().TrimStart().Length <= TextPreview.Limit)
             {
-                // Indentation consumed the entire quick-view prefix. Let SQLite find
-                // the first visible characters without loading the full string here.
+                // Leading whitespace left too few visible characters in the quick-view prefix.
+                // Let SQLite read the row directly without allocating the full string here.
                 if (ReadPreviewById(db, (string)row[0]!) is { } preview) items.Add(preview);
                 continue;
             }
             row[2] = decoded;
             items.Add(HistoryPreview.FromRecord(Record(row), textComplete: prefix is null || prefix.Length <= PreviewBytes));
         }
-        var next = rows.Count > HistoryPage.Size ? HistoryCursor.FromRecord(items[^1].Metadata) : null;
+        var next = rows.Count > HistoryPage.Size && items.Count > 0 ? HistoryCursor.FromRecord(items[^1].Metadata) : null;
         return new HistoryPage(items, next, revision);
     }
 
@@ -337,13 +370,9 @@ public sealed class HistoryStore : IDisposable
         ClipboardRecord? previousImage = null;
         ClipboardRecord? updated = null;
         List<RemovedRecord> removed = [];
+        var wroteImageFiles = false;
         try
         {
-            if (content.Kind == ContentKind.Image)
-            {
-                WriteAtomic(ResolveFile(content.ImagePath!), content.ImagePng!);
-                if (content.ThumbnailPng is not null) WriteAtomic(ResolveFile(content.ThumbnailPath!), content.ThumbnailPng);
-            }
             db.Transaction(() =>
             {
                 if (content.Kind == ContentKind.Image)
@@ -351,8 +380,17 @@ public sealed class HistoryStore : IDisposable
                     previousImage = FindImage(db, content.Hash);
                     var details = content.Formats?.Image ?? previousImage?.Formats?.Image ?? new ImageFileDetails();
                     content = content with { Formats = new ClipboardFormats(Image: details with { LocalBytes = (ulong)content.ImagePng!.Length }) };
+                    wroteImageFiles = true;
+                    WriteAtomic(ResolveFile(content.ImagePath!), content.ImagePng!);
+                    if (content.ThumbnailPng is not null) WriteAtomic(ResolveFile(content.ThumbnailPath!), content.ThumbnailPng);
                 }
                 var now = NextCopyTime(db);
+                if (content is { Kind: ContentKind.Text, Text: not null, ImagePath: null, ThumbnailPath: null, Formats: null })
+                {
+                    updated = SaveText(db, content, now);
+                    removed = Prune(db, limit);
+                    return;
+                }
                 db.Execute("INSERT INTO entries(id,kind,text,hash,image_path,thumbnail_path,width,height,created_at,copied_at,favorite,formats) VALUES(?,?,?,?,?,?,?,?,?,?,0,?) ON CONFLICT(kind,hash) DO UPDATE SET copied_at=excluded.copied_at,image_path=COALESCE(excluded.image_path,entries.image_path),thumbnail_path=COALESCE(excluded.thumbnail_path,entries.thumbnail_path),formats=COALESCE(excluded.formats,entries.formats)",
                     Guid.NewGuid().ToString("N"), (int)content.Kind, content.Text, content.Hash, content.ImagePath, content.ThumbnailPath, content.Width, content.Height, now, now,
                     content.Formats is { } formats ? JsonSerializer.Serialize(formats) : null);
@@ -362,7 +400,7 @@ public sealed class HistoryStore : IDisposable
         }
         catch
         {
-            if (content.Kind == ContentKind.Image)
+            if (content.Kind == ContentKind.Image && wroteImageFiles)
             {
                 RememberImageFiles(content.ImagePath, content.ThumbnailPath);
                 RememberImageFiles(content.ImagePath + ".tmp", content.ThumbnailPath is { } thumbnail ? thumbnail + ".tmp" : null);
@@ -375,6 +413,47 @@ public sealed class HistoryStore : IDisposable
                 previousImage.ThumbnailPath == updated.ThumbnailPath ? null : previousImage.ThumbnailPath);
         return CompleteChange(db, updated, removed, preview: updated is null ? null : HistoryPreview.FromRecord(updated, keepFormats: true));
     });
+
+    private static string NormalizeInvalidSurrogates(string text)
+    {
+        var span = text.AsSpan();
+        for (var i = 0; i < span.Length; i++)
+        {
+            if (!char.IsSurrogate(span[i])) continue;
+            if (i + 1 >= span.Length || !char.IsSurrogatePair(span[i], span[i + 1]))
+                return Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(text));
+            i++;
+        }
+        return text;
+    }
+
+    private static ClipboardRecord SaveText(NativeSqlite db, CapturedContent content, long now)
+    {
+        // Under BEGIN IMMEDIATE the lookup and insert are atomic. Never overwrite the stored
+        // body on a hash match, even for legacy rows whose identity predates the current hash.
+        var storedText = NormalizeInvalidSurrogates(content.Text!);
+        ClipboardRecord? existing = null;
+        db.VisitRows($"SELECT {Columns} FROM entries WHERE kind=? AND hash=?", row =>
+        {
+            var metadata = Metadata(row);
+            if (row.IsNull(2)) existing = metadata;
+            else
+            {
+                var body = row.TextSpan(2);
+                existing = metadata with { Text = body.SequenceEqual(storedText) ? storedText : body.ToString() };
+            }
+        }, (int)content.Kind, content.Hash);
+        var time = DateTimeOffset.FromUnixTimeMilliseconds(now);
+        if (existing is not null)
+        {
+            db.Execute("UPDATE entries SET copied_at=? WHERE id=?", now, existing.Id);
+            return existing with { CopiedAt = time };
+        }
+        var id = Guid.NewGuid().ToString("N");
+        db.Execute("INSERT INTO entries(id,kind,text,hash,width,height,created_at,copied_at) VALUES(?,?,?,?,?,?,?,?)",
+            id, (int)content.Kind, storedText, content.Hash, content.Width, content.Height, now, now);
+        return new ClipboardRecord(id, content.Kind, storedText, content.Hash, null, null, content.Width, content.Height, time, time, false);
+    }
 
     public Task<HistoryChange?> TryReuseImageAsync(string hash, int limit, CancellationToken cancellationToken = default, ImageFileDetails? source = null) =>
         RunAsync<HistoryChange?>(db =>
@@ -430,7 +509,11 @@ public sealed class HistoryStore : IDisposable
     private static void WriteAtomic(string path, byte[] bytes)
     {
         var temporary = path + ".tmp";
-        File.WriteAllBytes(temporary, bytes);
+        using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(bytes);
+            stream.Flush(flushToDisk: true);
+        }
         File.Move(temporary, path, true);
     }
     private sealed record RemovedRecord(string Id, string? ImagePath, string? ThumbnailPath);
@@ -442,8 +525,18 @@ public sealed class HistoryStore : IDisposable
     {
         var offset = Math.Clamp(limit, 10, 10000);
         const string tail = "FROM entries WHERE favorite=0 AND pinned=0 ORDER BY copied_at DESC,id DESC LIMIT -1 OFFSET ?";
-        var removed = db.Query("SELECT id,image_path,thumbnail_path " + tail, offset).Select(Removed).ToList();
-        if (removed.Count > 0) db.Execute("DELETE FROM entries WHERE id IN (SELECT id " + tail + ")", offset);
+        var removed = db.ReadRows("SELECT id,image_path,thumbnail_path " + tail, [offset]).Select(Removed).ToList();
+        // Delete precisely the rows whose assets and IDs we will publish after commit.
+        // A normal capture evicts at most one; reducing the limit can evict many.
+        if (removed.Count == 1) db.Execute("DELETE FROM entries WHERE id=?", removed[0].Id);
+        else if (removed.Count > 1)
+        {
+            foreach (var ids in removed.Select(item => item.Id).Chunk(200))
+            {
+                var parameters = string.Join(',', Enumerable.Repeat("?", ids.Length));
+                db.Execute($"DELETE FROM entries WHERE id IN ({parameters})", ids);
+            }
+        }
         return removed;
     }
 
@@ -555,7 +648,8 @@ public sealed class HistoryStore : IDisposable
         var key = values.TryGetValue("hotkey_key", out var hk) && uint.TryParse(hk, out var k) && (k is >= 0x30 and <= 0x39 or >= 0x41 and <= 0x5A or >= 0x70 and <= 0x7A) ? k : 0x56u;
         var language = ParseLanguage(values.GetValueOrDefault("language"));
         var layout = Enum.TryParse<HistoryLayout>(values.GetValueOrDefault("layout"), out var view) && Enum.IsDefined(view) ? view : HistoryLayout.Cards;
-        return new AppSettings(theme, enabled, limit, backdrop, ReadSort("favorite_sort"), modifiers, key, language, layout, ReadSort("recent_sort"));
+        var completed = bool.TryParse(values.GetValueOrDefault("has_completed_oobe"), out var done) && done;
+        return new AppSettings(theme, enabled, limit, backdrop, ReadSort("favorite_sort"), modifiers, key, language, layout, ReadSort("recent_sort"), completed);
     });
     private static int ParseHistoryLimit(string? value) =>
         int.TryParse(value, out var limit) ? Math.Clamp(limit, 10, 10000) : 500;
@@ -567,10 +661,15 @@ public sealed class HistoryStore : IDisposable
         db.Transaction(() =>
         {
             var previousLimit = ParseHistoryLimit(db.Query("SELECT value FROM settings WHERE key='limit'").SingleOrDefault()?[0] as string);
-            db.Execute("INSERT INTO settings(key,value) VALUES('hotkey_modifiers',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", settings.HotkeyModifiers.ToString());
-            db.Execute("INSERT INTO settings(key,value) VALUES('hotkey_key',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", settings.HotkeyKey.ToString());
-            foreach (var pair in new[] { ("theme", settings.Theme.ToString()), ("recording", settings.RecordingEnabled.ToString()), ("limit", limit.ToString()), ("backdrop", settings.Backdrop.ToString()), ("favorite_sort", settings.FavoriteSort.ToString()), ("recent_sort", settings.RecentSort.ToString()), ("language", settings.Language.ToString()), ("layout", settings.Layout.ToString()) })
-                db.Execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", pair.Item1, pair.Item2);
+            db.Execute("""
+                INSERT INTO settings(key,value) VALUES
+                    ('hotkey_modifiers',?),('hotkey_key',?),('has_completed_oobe',?),('theme',?),
+                    ('recording',?),('limit',?),('backdrop',?),('favorite_sort',?),('recent_sort',?),
+                    ('language',?),('layout',?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value<>excluded.value
+                """, settings.HotkeyModifiers.ToString(), settings.HotkeyKey.ToString(), settings.HasCompletedOobe.ToString(),
+                settings.Theme.ToString(), settings.RecordingEnabled.ToString(), limit.ToString(), settings.Backdrop.ToString(),
+                settings.FavoriteSort.ToString(), settings.RecentSort.ToString(), settings.Language.ToString(), settings.Layout.ToString());
             if (enforceHistoryLimit || limit != previousLimit) removed = Prune(db, limit);
         });
         return CompleteChange(db, null, removed);
@@ -578,15 +677,15 @@ public sealed class HistoryStore : IDisposable
 
     public Task<HistoryChange> ClearAsync(bool allData) => RunAsync(db =>
     {
-        List<RemovedRecord> assets = [];
+        List<(string? ImagePath, string? ThumbnailPath)> assets = [];
         db.Transaction(() =>
         {
-            assets = db.Query("SELECT id,image_path,thumbnail_path FROM entries WHERE image_path IS NOT NULL OR thumbnail_path IS NOT NULL")
-                .Select(Removed).ToList();
+            db.VisitRows("SELECT image_path,thumbnail_path FROM entries WHERE image_path IS NOT NULL OR thumbnail_path IS NOT NULL",
+                row => assets.Add((row.Text(0), row.Text(1))));
             db.Execute("DELETE FROM entries");
             if (allData) db.Execute("DELETE FROM settings");
         });
-        foreach (var record in assets) RememberImageFiles(record.ImagePath, record.ThumbnailPath);
+        foreach (var (imagePath, thumbnailPath) in assets) RememberImageFiles(imagePath, thumbnailPath);
         _scanOrphans = true;
         _compactDatabase = true;
         _checkpointWal = false;
@@ -719,23 +818,49 @@ public sealed class HistoryStore : IDisposable
         // Maintenance after a successful commit must never turn it into a failed user operation.
         try
         {
-            if (_scanOrphans)
+            if (_scanOrphans || _pendingFiles.Count > 0)
             {
-                foreach (var file in Directory.EnumerateFiles(ImagesPath))
-                    if (IsManagedImageFile(file)) _pendingFiles.Add(file);
-                _scanOrphans = false;
-            }
-            if (_pendingFiles.Count > 0)
-            {
-                foreach (var row in db.ReadRows("SELECT image_path,thumbnail_path FROM entries WHERE image_path IS NOT NULL OR thumbnail_path IS NOT NULL"))
-                    foreach (var value in row)
-                        if (TryResolveImageFile(value as string) is { } livePath) _pendingFiles.Remove(livePath);
-
-                foreach (var file in _pendingFiles.ToArray())
+                // Hold the SQLite write lock across orphan scanning, live-row checks, and
+                // deletion so another instance cannot write image files before committing.
+                db.Transaction(() =>
                 {
-                    try { File.Delete(file); _pendingFiles.Remove(file); }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-                }
+                    var candidates = new HashSet<string>(_pendingFiles, StringComparer.OrdinalIgnoreCase);
+                    if (_scanOrphans)
+                    {
+                        foreach (var file in Directory.EnumerateFiles(ImagesPath))
+                            if (IsManagedImageFile(file)) candidates.Add(file);
+                    }
+                    if (candidates.Count > 0)
+                    {
+                        db.VisitRows("SELECT image_path,thumbnail_path FROM entries WHERE image_path IS NOT NULL OR thumbnail_path IS NOT NULL", row =>
+                        {
+                            if (TryResolveImageFile(row.Text(0)) is { } imagePath)
+                            {
+                                candidates.Remove(imagePath);
+                                _pendingFiles.Remove(imagePath);
+                            }
+                            if (TryResolveImageFile(row.Text(1)) is { } thumbnailPath)
+                            {
+                                candidates.Remove(thumbnailPath);
+                                _pendingFiles.Remove(thumbnailPath);
+                            }
+                        });
+
+                        foreach (var file in candidates)
+                        {
+                            try
+                            {
+                                File.Delete(file);
+                                _pendingFiles.Remove(file);
+                            }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                            {
+                                _pendingFiles.Add(file);
+                            }
+                        }
+                    }
+                    _scanOrphans = false;
+                });
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

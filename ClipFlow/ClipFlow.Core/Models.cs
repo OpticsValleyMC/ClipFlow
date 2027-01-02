@@ -13,7 +13,8 @@ public enum AppLanguage { System, SimplifiedChinese, TraditionalChinese, English
 public sealed record AppSettings(ThemeMode Theme = ThemeMode.System, bool RecordingEnabled = true, int HistoryLimit = 500,
     BackdropLevel Backdrop = BackdropLevel.Strong, HistorySortMode FavoriteSort = HistorySortMode.RecentCopy,
     uint HotkeyModifiers = 1, uint HotkeyKey = 0x56, AppLanguage Language = AppLanguage.System,
-    HistoryLayout Layout = HistoryLayout.Cards, HistorySortMode RecentSort = HistorySortMode.RecentCopy);
+    HistoryLayout Layout = HistoryLayout.Cards, HistorySortMode RecentSort = HistorySortMode.RecentCopy,
+    bool HasCompletedOobe = false);
 public sealed record ClipboardRecord(string Id, ContentKind Kind, string? Text, string Hash,
     string? ImagePath, string? ThumbnailPath, int Width, int Height,
     DateTimeOffset CreatedAt, DateTimeOffset CopiedAt, bool IsFavorite, bool IsPinned = false,

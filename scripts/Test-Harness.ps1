@@ -25,13 +25,19 @@ try {
     Assert-Rejected { Assert-ClipFlowDesktopOptIn } '-AllowDesktopInteraction'
     Assert-ClipFlowDesktopOptIn -Allowed
     Assert-Rejected { Assert-ClipFlowTestReport $report } 'did not produce a report'
-    foreach ($lines in @(@('PASS: fixture'), @('SUCCESS'), @('PASS: fixture', 'FAIL: fixture', 'SUCCESS'),
+    Assert-Rejected { Assert-ClipFlowTestReport $report -MinimumPassCount 0 } 'MinimumPassCount'
+    foreach ($lines in @(@('PASS: fixture'), @('PASS: fixture', 'FAIL: fixture', 'SUCCESS'),
             @('PASS: fixture', 'SUCCESS', 'SUCCESS'), @('PASS: fixture', 'SUCCESS', 'trailing output'))) {
         Set-Content -LiteralPath $report -Value $lines
         Assert-Rejected { Assert-ClipFlowTestReport $report } 'failed or is incomplete'
     }
+    Set-Content -LiteralPath $report -Value @('SUCCESS')
+    Assert-Rejected { Assert-ClipFlowTestReport $report } 'expected at least 1'
     Set-Content -LiteralPath $report -Value @('PASS: fixture', 'SUCCESS')
     $null = Assert-ClipFlowTestReport $report
+    Assert-Rejected { Assert-ClipFlowTestReport $report -MinimumPassCount 3 } 'expected at least 3'
+    Set-Content -LiteralPath $report -Value @('PASS: first', 'PASS: second', 'PASS: third', 'SUCCESS')
+    $null = Assert-ClipFlowTestReport $report -MinimumPassCount 3
 
     $fixture = Start-QuietProcess (Join-Path $env:SystemRoot 'System32/cmd.exe') '/d /c exit /b 7'
     try { Assert-Rejected { Wait-ClipFlowFixture $fixture 5000 'Nonzero test probe' } 'code 7' }

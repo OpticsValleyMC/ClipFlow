@@ -4,6 +4,7 @@ using ClipFlow.Services;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using System.Collections.ObjectModel;
+using System.Runtime.InteropServices;
 
 namespace ClipFlow.ViewModels;
 
@@ -20,9 +21,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _shuttingDown;
     private Task? _shutdown;
     public HistoryStore Store => _session.Store;
+    internal CancellationToken ShutdownToken => _shutdownCancellation.Token;
     internal event Action<HistoryChange>? HistoryChanged;
 #if DEBUG
     internal ClipboardService ClipboardForTest => _monitor.ClipboardForTest;
+    internal HistoryViewState HistoryStateForTest => _history;
     internal int CaptureGeneration => _monitor.CaptureGeneration;
     internal Task SaveCaptureForTestAsync(ClipboardCapture capture) => _monitor.SaveCaptureForTestAsync(capture);
     internal Task CopyForTestAsync(RecordViewModel item, bool copied) => CopyHistoryItemAsync(item, () => Task.FromResult(copied));
@@ -30,6 +33,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 #endif
     public ObservableCollection<RecordViewModel> Records => _history.Records;
     public AppSettings Settings => _session.Settings;
+    internal bool ShouldShowOobe => IsReady && _session.ShouldShowOobe
+#if DEBUG
+        && Environment.GetEnvironmentVariable("CLIPFLOW_SELF_TEST") is null
+#endif
+        ;
     public event Action<AppSettings>? AppearanceChanged;
     public Func<uint, uint, bool>? RegisterShortcut { get; set; }
     public string ShortcutLabel => HotkeyService.Label(Settings.HotkeyModifiers, Settings.HotkeyKey);
@@ -45,7 +53,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     internal static string ShortcutErrorMessage(Exception error) => error is ShortcutException rejected
         ? L(rejected.ResourceKey) : L("OperationFailedStorage");
 
-    private sealed class ShortcutException(string resourceKey) : InvalidOperationException(L(resourceKey))
+    internal sealed class ShortcutException(string resourceKey) : InvalidOperationException(L(resourceKey))
     {
         internal string ResourceKey { get; } = resourceKey;
     }
@@ -102,8 +110,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public string EmptyTitle => !IsReady ? L("PreparingHistory") : Search.Length > 0 || _typeFilter != 0 ? L("NoMatches") : _page == "favorites" ? L("FirstFavorite") : L("StartByCopying");
     public string EmptyDescription => !IsReady ? L("RetryHelp") : Search.Length > 0 || _typeFilter != 0 ? L("SearchHelp") : _page == "favorites" ? L("FavoriteHelp") : L("FirstCopyHelp");
     public string CountLabel => L("CountFormat", Records.Count);
-    public string AboutVersion => AppInfo.AboutVersion;
-    public string AboutAuthor => AppInfo.AboutAuthor;
+    public string AboutSubtitle => AppInfo.AboutSubtitle;
+    public Visibility StoreRateVisibility => AppInfo.IsPackaged ? Visibility.Visible : Visibility.Collapsed;
     public string SearchPlaceholder => _page == "favorites" ? L("SearchFavorites") : L("SearchHistory");
     public bool ShowRecordingBanner => IsReady && !RecordingEnabled;
     public Visibility RecordingDotVisibility => RecordingEnabled ? Visibility.Visible : Visibility.Collapsed;
@@ -143,7 +151,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set
         {
             var sort = (HistorySortMode)value;
-            if (!Enum.IsDefined(sort)) return;
+            if (!Enum.IsDefined(sort) || sort == SortMode) return;
             var favorites = IsFavoritesPage;
             _ = UpdateSettingsAsync(settings => favorites
                 ? settings with { FavoriteSort = sort }
@@ -287,6 +295,20 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         return await Store.ExistsAsync(id);
     }
 
+    internal async Task<bool> CopyDiagnosticSummaryAsync()
+    {
+        if (_shuttingDown) return false;
+        var prepared = ClipboardService.PrepareTransientText(AppInfo.DiagnosticSummary);
+        try
+        {
+            return (await _monitor.WritePreparedCopyAsync(prepared, () => !_shuttingDown, _shutdownCancellation.Token)).Copied;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or COMException)
+        {
+            return false;
+        }
+    }
+
     public async Task CopyAsync(RecordViewModel item)
     {
         if (_shuttingDown) return;
@@ -312,7 +334,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             feedback = Task.WhenAll(feedback, row.MarkCopiedAsync());
         HistoryChange change;
         try { change = await Store.TouchChangeAsync(item.Id); }
-        catch (Exception ex) { if (!_shuttingDown) ReportError(ex); return; }
+        catch (ObjectDisposedException) when (_shuttingDown) { return; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { if (!_shuttingDown) ReportError(ex); return; }
         if (change.Updated is null) return;
         var number = _session.DeferCopyMove(item.Id, change);
         _history.SyncDeferredRevision(change.PreviousRevision, change.Revision);
@@ -334,7 +357,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             });
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { if (!_shuttingDown) ReportError(ex); }
+        catch (ObjectDisposedException) when (_shuttingDown) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { if (!_shuttingDown) ReportError(ex); }
         finally { _session.ClearDeferredCopy(id, copyNumber); }
     }
 
@@ -362,7 +386,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                         _monitor.ReportPendingCleanup();
                     }
                 }
-                catch (Exception ex) { if (!_shuttingDown) ReportError(ex); }
+                catch (ObjectDisposedException) when (_shuttingDown) { }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { if (!_shuttingDown) ReportError(ex); }
                 return result;
             });
         }
@@ -416,7 +441,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 _monitor.ReportPendingCleanup();
             });
         }
-        catch (Exception ex) { ReportError(ex); }
+        catch (ObjectDisposedException) when (_shuttingDown) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { if (!_shuttingDown) ReportError(ex); }
     }
     public Task<HistoryChange> FavoriteAsync(RecordViewModel item) => EditHistoryAsync(() => Store.SetFavoriteAsync(item.Id, historyLimit: Settings.HistoryLimit));
     public Task<HistoryChange> PinAsync(RecordViewModel item) => EditHistoryAsync(() => Store.SetPinnedAsync(item.Id));
@@ -477,7 +503,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         await _history.RefreshLanguageAsync();
         foreach (var property in new[] { nameof(PageTitle), nameof(EmptyTitle), nameof(EmptyDescription),
             nameof(CountLabel), nameof(SearchPlaceholder), nameof(RecordingButton),
-            nameof(StartupDescription), nameof(AboutVersion), nameof(AboutAuthor), nameof(ShortcutStatus) }) Raise(property);
+            nameof(StartupDescription), nameof(AboutSubtitle), nameof(ShortcutStatus) }) Raise(property);
         LanguageChanged?.Invoke();
     }
 
@@ -536,10 +562,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 }
             });
         }
-        catch (Exception ex)
+        catch (ObjectDisposedException) when (_shuttingDown) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             RaiseRecordingStatus();
-            ReportError(ex);
+            if (!_shuttingDown) ReportError(ex);
         }
     }
 
@@ -565,10 +592,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             });
             if (refreshBinding) Raise(bindingProperty);
         }
-        catch (Exception ex) when (bindingProperty is not null)
+        catch (ObjectDisposedException) when (_shuttingDown && bindingProperty is not null) { }
+        catch (Exception ex) when (bindingProperty is not null && ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             Raise(bindingProperty);
-            ReportError(ex);
+            if (!_shuttingDown) ReportError(ex);
         }
     }
 
@@ -612,8 +640,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     IsReady = true;
                     if (!_shuttingDown) _monitor.Start(true);
                 }
-                if (allData) { _monitor.SetEnabled(true); await ApplyLanguageAsync(); SettingsChanged(); }
                 await ApplyHistoryChangeAsync(change);
+                if (allData) { _monitor.SetEnabled(true); await ApplyLanguageAsync(); SettingsChanged(); }
             });
             if (!_shuttingDown)
             {
@@ -624,6 +652,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         finally { if (!_shuttingDown) _monitor.Resume(); }
     }
     public void ReportError(Exception ex) => Notice?.Invoke(ex is InvalidDataException ? ex.Message : L("OperationFailedStorage"), true);
+    internal void ShowNotice(string message, bool error = false) => Notice?.Invoke(message, error);
     public void Dispose()
     {
         try { StopMonitoring(); }
@@ -634,7 +663,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         _shuttingDown = true;
         if (!_shutdownCancellation.IsCancellationRequested) _shutdownCancellation.Cancel();
-        _history.CancelSearch();
+        _history.CancelPendingWork();
         _monitor.Dispose();
     }
 
@@ -644,6 +673,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         _shuttingDown = true;
         if (!_shutdownCancellation.IsCancellationRequested) _shutdownCancellation.Cancel();
+        _history.CancelPendingWork();
         try
         {
             _monitor.StopCapturing();

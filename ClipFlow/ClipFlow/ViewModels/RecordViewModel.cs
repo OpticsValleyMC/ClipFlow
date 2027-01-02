@@ -2,6 +2,7 @@ using static ClipFlow.Core.LocalizedStrings;
 using ClipFlow.Core;
 using ClipFlow.Services;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Windows.Input;
 
@@ -17,7 +18,7 @@ public sealed class RecordViewModel : ObservableObject
     private string? _basePreview;
     private int _textLength;
     internal bool IsPreview => _query is not null;
-    internal bool IsSortTextTruncated => Record.Kind == ContentKind.Text && Record.Text is null && _textLength > TextPreview.Limit && _basePreview is { Length: >= TextPreview.Limit };
+    internal bool IsSortTextTruncated => Record.Kind == ContentKind.Text && Record.Text is null && _textLength > TextPreview.Limit && _basePreview is { Length: >= TextPreview.Limit } preview && preview[^1] == '…';
     internal string? SortText
     {
         get
@@ -44,12 +45,16 @@ public sealed class RecordViewModel : ObservableObject
     }
     public string CompactPreview => Record.Kind switch
     {
-        ContentKind.Image => $"{KindLabel} · {ImageSizeLabel} · {Dimensions}",
+        ContentKind.Image when Record.Width > 0 && Record.Height > 0 => L("CompactImageFormat", Record.Width, Record.Height, ImageSizeLabel),
+        ContentKind.Image => ImageSizeLabel,
         ContentKind.Files when HasDamagedFileReferences => L("CorruptedFileHint"),
         ContentKind.Files when Record.Formats?.Files is { Count: 1 } files => $"{files[0].Name} · {files[0].Describe()}",
         ContentKind.Files when Record.Formats?.Files is { Count: > 1 } files => $"{files[0].Name} · {L("FilesCount", files.Count)}",
         _ => Preview.ReplaceLineEndings(" ")
     };
+    public AlignmentY ThumbnailAlignment => Record.Height > Record.Width ? AlignmentY.Top : AlignmentY.Center;
+    public string? ImageFileName => Path.GetFileName(Record.Formats?.Image?.SourcePath);
+    public string CompactImageFileSuffix => ImageFileName is { Length: > 0 } name ? "\u2002" + name : "";
     private int _copyVersion;
     public bool IsCopied { get; private set; }
     public string CopyGlyph => IsCopied ? "\uE73E" : "\uE8C8";
@@ -89,7 +94,15 @@ public sealed class RecordViewModel : ObservableObject
     public Visibility MoreFilesVisibility => Record.Formats?.Files?.Count > 3 ? Visibility.Visible : Visibility.Collapsed;
     public string MoreFiles => L("MoreFiles", Math.Max(0, (Record.Formats?.Files?.Count ?? 0) - 3));
     public string Timestamp => Record.CopiedAt.ToLocalTime().ToString(L("TimestampFormat"), LocalizedStrings.Culture);
-    public string ShortDate => Record.CopiedAt.ToLocalTime().ToString("M", LocalizedStrings.Culture);
+    public string ShortDate
+    {
+        get
+        {
+            var local = Record.CopiedAt.ToLocalTime();
+            return local.ToString(local.Date == DateTime.Today ? "HH:mm" : "M", LocalizedStrings.Culture);
+        }
+    }
+    internal void RefreshDate() => Raise(nameof(ShortDate));
     public string Dimensions => L("DimensionsFormat", Record.Width, Record.Height);
     public string ImagePathLabel
     {
@@ -145,13 +158,21 @@ public sealed class RecordViewModel : ObservableObject
     public Visibility ImageFailureVisibility => _imageFailed ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ImagePreviewVisibility => !_imageFailed ? Visibility.Visible : Visibility.Collapsed;
     private int _thumbnailUsers;
+    private int _thumbnailShortEdge;
     private int _thumbnailVersion;
     private readonly HistoryStore _store;
     public BitmapImage? Thumbnail { get; private set; }
 
-    internal void AcquireThumbnail()
+    internal void AcquireThumbnail(int shortEdgePixels)
     {
-        if (++_thumbnailUsers == 1 && !_imageFailed) _ = LoadThumbnailAsync();
+        if (++_thumbnailUsers > 1)
+        {
+            if (shortEdgePixels <= _thumbnailShortEdge) return;
+            // A larger view may attach before the compact row has unloaded.
+            ClearThumbnail();
+        }
+        _thumbnailShortEdge = shortEdgePixels;
+        if (!_imageFailed) _ = LoadThumbnailAsync();
     }
 
     internal void ReleaseThumbnail()
@@ -184,8 +205,13 @@ public sealed class RecordViewModel : ObservableObject
             var uri = new Uri(path);
             // WinUI opens the URI asynchronously. Set only the longer axis to preserve aspect ratio.
             var bitmap = new BitmapImage();
-            if (width >= height) bitmap.DecodePixelWidth = Math.Min(width, ImageService.ThumbnailMaxEdge);
-            else bitmap.DecodePixelHeight = Math.Min(height, ImageService.ThumbnailMaxEdge);
+            var longer = Math.Max(width, height);
+            var shorter = Math.Min(width, height);
+            var target = Math.Min(longer, ImageService.ThumbnailMaxEdge);
+            if (_thumbnailShortEdge < shorter)
+                target = (int)Math.Min(target, Math.Ceiling((double)longer * _thumbnailShortEdge / shorter));
+            if (width >= height) bitmap.DecodePixelWidth = target;
+            else bitmap.DecodePixelHeight = target;
             Thumbnail = bitmap;
             bitmap.ImageFailed += ThumbnailFailed;
             bitmap.UriSource = uri;
@@ -272,10 +298,13 @@ public sealed class RecordViewModel : ObservableObject
             Raise(nameof(CompactPreview));
         }
         if (record.Kind == ContentKind.Image &&
-            (record.Formats?.Image != previous.Formats?.Image || record.ImagePath != previous.ImagePath))
+            (record.Formats?.Image != previous.Formats?.Image || record.ImagePath != previous.ImagePath ||
+             record.Width != previous.Width || record.Height != previous.Height))
         {
             if (record.ImagePath != previous.ImagePath) { _legacyImageBytes = null; _sizeRequestedFor = null; }
-            Raise(nameof(ImagePathLabel)); Raise(nameof(ImageSizeLabel)); Raise(nameof(CompactPreview));
+            Raise(nameof(ImagePathLabel)); Raise(nameof(ImageSizeLabel)); Raise(nameof(Dimensions));
+            Raise(nameof(ImageFileName)); Raise(nameof(CompactImageFileSuffix)); Raise(nameof(ThumbnailAlignment));
+            Raise(nameof(CompactPreview));
         }
         if (retryImage)
         {
@@ -284,7 +313,7 @@ public sealed class RecordViewModel : ObservableObject
             Raise(nameof(ImageFailureVisibility)); Raise(nameof(ImagePreviewVisibility));
             if (_thumbnailUsers > 0 && Thumbnail is null) _ = LoadThumbnailAsync();
         }
-        if (record.CopiedAt != previous.CopiedAt) { Raise(nameof(Timestamp)); Raise(nameof(ShortDate)); }
+        if (record.CopiedAt != previous.CopiedAt) { Raise(nameof(Timestamp)); RefreshDate(); }
         if (record.IsFavorite != previous.IsFavorite)
         {
             Raise(nameof(FavoriteGlyph)); Raise(nameof(FavoriteLabel)); Raise(nameof(FavoriteVisibility)); Raise(nameof(PinActionVisibility));

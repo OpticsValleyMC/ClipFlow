@@ -21,6 +21,7 @@ internal static class PreviewControlsScenario
         try
         {
             File.WriteAllText(progress, "Clipboard and Windows services");
+            await CheckHistoryBurstAsync(root, report);
             await ServiceScenario.RunAsync(root, report);
             File.WriteAllText(progress, "Link preview");
             var address = new Uri("https://example.test/article?q=word#heading");
@@ -176,6 +177,283 @@ internal static class PreviewControlsScenario
         }
         catch (Exception ex) { report.Add("FAIL: " + ex); }
         File.WriteAllLines(Path.Combine(root, "preview-controls-results.txt"), report);
+    }
+
+    private static async Task CheckHistoryBurstAsync(string root, List<string> report)
+    {
+        var dispatcher = DispatcherQueue.GetForCurrentThread();
+        using (var vm = new MainViewModel(dispatcher, Path.Combine(root, "history-burst")))
+        {
+            await vm.Store.InitializeAsync();
+            await vm.Store.SaveSettingsAsync(new AppSettings(HistoryLimit: 10000));
+            await Task.Run(() =>
+            {
+                using var db = new NativeSqlite(vm.Store.DatabasePath);
+                db.Execute("""
+                    WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<10000)
+                    INSERT INTO entries(id,kind,text,hash,created_at,copied_at)
+                    SELECT printf('%032x',i),0,'burst '||i,printf('%064x',i),i,i FROM seq
+                    """);
+            });
+            await vm.InitializeAsync();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            await vm.Store.LoadHistoryIndexAsync();
+            var read = watch.Elapsed.TotalMilliseconds;
+            watch.Restart();
+            await vm.InitializeAsync();
+            var reload = watch.Elapsed.TotalMilliseconds;
+            var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(vm.AppliedSearch) && vm.AppliedSearch == "burst") published.TrySetResult();
+            };
+            vm.Search = "discard";
+            vm.Search = "burst";
+            vm.TypeFilter = (int)HistoryFilterKind.Text; // Start the new search without waiting for debounce.
+            watch.Restart();
+            for (var i = 0; i < 20; i++)
+                await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText($"burst new {i}")!));
+            await published.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var burst = watch.Elapsed.TotalMilliseconds;
+            if (vm.Records.Count != 10000 || vm.Records[0].Preview != "burst new 19" || vm.Records.Any(r => r.Record.Text != null))
+                throw new InvalidOperationException("A search racing with retention lost updates or retained full records.");
+            var dispatched = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
+            watch.Restart();
+            dispatcher.TryEnqueue(() => dispatched.SetResult(watch.Elapsed.TotalMilliseconds));
+            vm.Navigate("recent");
+            var dispatch = await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            report.Add($"PASS: 10k history read={read:F2}ms reload={reload:F2}ms search+20 publishes={burst:F2}ms navigation dispatch={dispatch:F2}ms");
+
+            // In-flight and active search mutations: deterministically freeze SQLite read snapshot mid-scan before committing all 4 mutations.
+            var deleteDuringSearch = vm.Records.Single(r => r.Preview == "burst new 5");
+            var dupTargetId = vm.Records.Single(r => r.Preview == "burst new 0").Id;
+            var searchDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var searchSnapshotActive = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseSearch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var blocked = 0;
+            void OnBurstSearchApplied(object? _, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName == nameof(vm.AppliedSearch) && vm.AppliedSearch == "burst") searchDone.TrySetResult();
+            }
+            vm.PropertyChanged += OnBurstSearchApplied;
+            vm.Store.SearchRowVisitedForTest = () =>
+            {
+                if (Interlocked.Exchange(ref blocked, 1) == 0)
+                {
+                    searchSnapshotActive.TrySetResult();
+                    if (!releaseSearch.Task.Wait(TimeSpan.FromSeconds(10)))
+                        throw new TimeoutException("Timed out waiting to release in-flight search snapshot.");
+                }
+            };
+            try
+            {
+                vm.Search = "burst";
+                vm.TypeFilter = (int)HistoryFilterKind.Text; // Start immediately without debounce.
+                await searchSnapshotActive.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                if (vm.AppliedSearch == "burst")
+                    throw new InvalidOperationException("In-flight search published before the read snapshot barrier was released.");
+                await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText("unrelated-no-match")!));
+                await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText(new string('x', 600) + "burst-tail")!));
+                await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText("burst new 0")!));
+                await vm.DeleteAsync(deleteDuringSearch);
+                releaseSearch.TrySetResult();
+                await searchDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                releaseSearch.TrySetResult();
+                vm.Store.SearchRowVisitedForTest = null;
+                vm.PropertyChanged -= OnBurstSearchApplied;
+            }
+
+            var tailMatch = vm.Records.SingleOrDefault(r => r.Preview.Contains("burst-tail", StringComparison.Ordinal));
+            if (vm.Records.Any(r => r.Preview == "unrelated-no-match") ||
+                (await vm.Store.LoadPageAsync("unrelated-no-match", false)).Items.Count != 1 ||
+                vm.Records[0].Id != dupTargetId || vm.Records[0].Preview != "burst new 0" ||
+                tailMatch is null || vm.Records[1].Id != tailMatch.Id || tailMatch.Record.Text is not null ||
+                vm.SearchPreview(tailMatch.Id)?.Contains("burst-tail", StringComparison.Ordinal) != true ||
+                vm.SearchPreview(deleteDuringSearch.Id) is not null ||
+                vm.Records.Select(r => r.Id).Distinct(StringComparer.Ordinal).Count() != vm.Records.Count ||
+                vm.Records.Any(r => r.Id == deleteDuringSearch.Id))
+                throw new InvalidOperationException("In-flight search mishandled non-matching capture, duplicate bump, tail match or delete.");
+
+            // Also verify the same four mutations while the search is already active.
+            var activeDupId = vm.Records.Single(r => r.Preview == "burst new 1").Id;
+            await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText("unrelated-active-no-match")!));
+            await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText(new string('y', 600) + "burst-active-tail")!));
+            var activeTail = vm.Records[0];
+            if (vm.Records.Any(r => r.Preview == "unrelated-active-no-match") ||
+                !activeTail.Preview.Contains("burst-active-tail", StringComparison.Ordinal) || activeTail.Record.Text is not null)
+                throw new InvalidOperationException("Active search mishandled non-matching or tail-only capture.");
+            await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText("burst new 1")!));
+            if (vm.Records[0].Id != activeDupId ||
+                vm.Records.Select(r => r.Id).Distinct(StringComparer.Ordinal).Count() != vm.Records.Count)
+                throw new InvalidOperationException("Active search mishandled duplicate capture bump.");
+            await vm.DeleteAsync(vm.Records[0]);
+            if (vm.Records.Any(r => r.Id == activeDupId))
+                throw new InvalidOperationException("Active search did not remove a manually deleted record.");
+            vm.Navigate("recent");
+            report.Add("PASS: in-flight and active search handle non-matches, duplicate bumps, >512-char tail matches and manual deletes");
+
+            var recentIds = vm.Records.Select(r => r.Id).Reverse().ToArray();
+            await vm.UpdateSettingsAsync(settings => settings with { RecentSort = HistorySortMode.OldestCopy });
+            if (!vm.Records.Select(r => r.Id).SequenceEqual(recentIds))
+                throw new InvalidOperationException("Oldest first must reverse the full recent order.");
+            var prefix = new string('a', 1024);
+            foreach (var suffix in new[] { "Z", "A" })
+                await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText(prefix + suffix)!));
+            var expectedFirst = vm.Records[^1].Id;
+            await vm.UpdateSettingsAsync(settings => settings with { RecentSort = HistorySortMode.Content });
+            if (vm.Records[0].Id != expectedFirst || vm.Records[0].Record.Text is not null)
+                throw new InvalidOperationException("Content sort did not resolve the tied prefix off the visible rows.");
+
+            // H1/H2 deterministic regression: pause background content-sort mid-flight, force stale retry via concurrent capture & deferred copy.
+            await vm.UpdateSettingsAsync(settings => settings with { RecentSort = HistorySortMode.RecentCopy });
+            var collidePrefix = new string('b', 1024);
+            await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText(collidePrefix + "A")!));
+            var collideIdA = vm.Records[0].Id;
+            await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText(collidePrefix + "Z")!));
+            var collideIdZ = vm.Records[0].Id;
+            await vm.UpdateSettingsAsync(settings => settings with { RecentSort = HistorySortMode.Content });
+
+            int IndexOfId(string id)
+            {
+                for (var j = 0; j < vm.Records.Count; j++)
+                    if (vm.Records[j].Id == id) return j;
+                return -1;
+            }
+
+            var backgroundSortPass = 0;
+            var backgroundSortInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseBackgroundSort = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var staleBeforeCapture = vm.HistoryStateForTest.StaleSortRetryCountForTest;
+            vm.HistoryStateForTest.BeforeSortRankCommitForTest = async () =>
+            {
+                if (Interlocked.Increment(ref backgroundSortPass) == 1)
+                {
+                    backgroundSortInFlight.TrySetResult();
+                    await releaseBackgroundSort.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                }
+            };
+            int posA = -1, posZ = -1;
+            try
+            {
+                vm.HistoryStateForTest.ClearContentSortRanksForTest();
+                vm.TypeFilter = (int)HistoryFilterKind.Text; // Naturally schedules background content sort via UpdateVisibleRecords.
+                await backgroundSortInFlight.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                if (IndexOfId(collideIdZ) >= IndexOfId(collideIdA))
+                    throw new InvalidOperationException("Missing content sort ranks did not temporarily fall back to timestamp tie order.");
+                vm.Search = "b";
+                vm.Search = "";
+                await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText("short-interrupter")!));
+                releaseBackgroundSort.TrySetResult();
+                for (var i = 0; i < 200; i++)
+                {
+                    posA = IndexOfId(collideIdA);
+                    posZ = IndexOfId(collideIdZ);
+                    if (posA >= 0 && posZ > posA) break;
+                    await Task.Delay(25);
+                }
+            }
+            finally
+            {
+                releaseBackgroundSort.TrySetResult();
+                vm.HistoryStateForTest.BeforeSortRankCommitForTest = null;
+            }
+            if (vm.HistoryStateForTest.StaleSortRetryCountForTest <= staleBeforeCapture
+                || posA < 0 || posZ <= posA || vm.Records.All(r => r.Preview != "short-interrupter")
+                || vm.Records[posA].Record.Text is not null || vm.Records[posZ].Record.Text is not null)
+                throw new InvalidOperationException($"Concurrent capture dropped background content-sort ranks (retries={vm.HistoryStateForTest.StaleSortRetryCountForTest}, posA={posA}, posZ={posZ}).");
+
+            // H2: verify deferred copy move bumps _index.Version and forces another stale background sort retry.
+            var deferredPass = 0;
+            var deferredSortInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseDeferredSort = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var shortInterrupter = vm.Records.Single(r => r.Preview == "short-interrupter");
+            var deferredApplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnDeferredCopyChanged(HistoryChange change)
+            {
+                if (change.Updated?.Id == shortInterrupter.Id) deferredApplied.TrySetResult();
+            }
+            vm.HistoryChanged += OnDeferredCopyChanged;
+            vm.HistoryStateForTest.BeforeSortRankCommitForTest = async () =>
+            {
+                if (Interlocked.Increment(ref deferredPass) == 1)
+                {
+                    deferredSortInFlight.TrySetResult();
+                    await releaseDeferredSort.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                }
+            };
+            var staleBeforeDeferred = vm.HistoryStateForTest.StaleSortRetryCountForTest;
+            var versionBeforeDeferred = vm.HistoryStateForTest.IndexVersionForTest;
+            posA = -1;
+            posZ = -1;
+            try
+            {
+                vm.HistoryStateForTest.ClearContentSortRanksForTest();
+                vm.TypeFilter = (int)HistoryFilterKind.All; // Naturally schedules background content sort again.
+                await deferredSortInFlight.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await vm.CopyForTestAsync(shortInterrupter, copied: true);
+                var versionAfterSync = vm.HistoryStateForTest.IndexVersionForTest;
+                await deferredApplied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var versionAfterDeferred = vm.HistoryStateForTest.IndexVersionForTest;
+                if (versionAfterSync <= versionBeforeDeferred || versionAfterDeferred <= versionAfterSync)
+                    throw new InvalidOperationException($"Deferred copy did not bump index version (before={versionBeforeDeferred}, sync={versionAfterSync}, applied={versionAfterDeferred}).");
+                releaseDeferredSort.TrySetResult();
+                for (var i = 0; i < 200; i++)
+                {
+                    posA = IndexOfId(collideIdA);
+                    posZ = IndexOfId(collideIdZ);
+                    if (posA >= 0 && posZ > posA) break;
+                    await Task.Delay(25);
+                }
+            }
+            finally
+            {
+                releaseDeferredSort.TrySetResult();
+                vm.HistoryStateForTest.BeforeSortRankCommitForTest = null;
+                vm.HistoryChanged -= OnDeferredCopyChanged;
+            }
+            if (vm.HistoryStateForTest.StaleSortRetryCountForTest <= staleBeforeDeferred
+                || posA < 0 || posZ <= posA
+                || vm.Records[posA].Record.Text is not null || vm.Records[posZ].Record.Text is not null)
+                throw new InvalidOperationException($"Deferred copy did not trigger stale background content-sort retry (retries={vm.HistoryStateForTest.StaleSortRetryCountForTest}, posA={posA}, posZ={posZ}).");
+            report.Add("PASS: oldest-first and background long-prefix content ordering survive bursts and concurrent captures");
+        }
+
+        // OldestCopy with tied CopiedAt timestamps matches HistoryOrdering.Compare and preserves pinned favorites on top.
+        using (var vm = new MainViewModel(dispatcher, Path.Combine(root, "history-oldest-ties")))
+        {
+            await vm.Store.InitializeAsync();
+            await Task.Run(() =>
+            {
+                using var db = new NativeSqlite(vm.Store.DatabasePath);
+                db.Execute("INSERT INTO entries(id,kind,text,hash,created_at,copied_at,favorite,pinned) VALUES('tie-a',0,'tie-a','h-a',1,5000,1,0)");
+                db.Execute("INSERT INTO entries(id,kind,text,hash,created_at,copied_at,favorite,pinned) VALUES('tie-b',0,'tie-b','h-b',1,5000,1,1)");
+                db.Execute("INSERT INTO entries(id,kind,text,hash,created_at,copied_at,favorite,pinned) VALUES('tie-c',0,'tie-c','h-c',1,5000,0,0)");
+                db.Execute("INSERT INTO entries(id,kind,text,hash,created_at,copied_at,favorite,pinned) VALUES('tie-d',0,'tie-d','h-d',1,4000,1,0)");
+                db.Execute("INSERT INTO entries(id,kind,text,hash,created_at,copied_at,favorite,pinned) VALUES('tie-e',0,'tie-e','h-e',1,5000,1,1)");
+            });
+            await vm.InitializeAsync();
+            var recentReversed = vm.Records.Select(r => r.Id).Reverse().ToArray();
+            var expectedRecentOldest = vm.Records.ToList();
+            expectedRecentOldest.Sort((left, right) => HistoryOrdering.Compare(
+                left.Record, null, null, right.Record, null, null, HistorySortMode.OldestCopy, pinnedFirst: false));
+            await vm.UpdateSettingsAsync(settings => settings with { RecentSort = HistorySortMode.OldestCopy });
+            if (!vm.Records.Select(r => r.Id).SequenceEqual(recentReversed) ||
+                !vm.Records.Select(r => r.Id).SequenceEqual(expectedRecentOldest.Select(r => r.Id)))
+                throw new InvalidOperationException("OldestCopy Reverse() diverged from HistoryOrdering.Compare on tied timestamps.");
+
+            vm.Navigate("favorites");
+            var expectedFavOldest = vm.Records.ToList();
+            expectedFavOldest.Sort((left, right) => HistoryOrdering.Compare(
+                left.Record, null, null, right.Record, null, null, HistorySortMode.OldestCopy, pinnedFirst: true));
+            await vm.UpdateSettingsAsync(settings => settings with { FavoriteSort = HistorySortMode.OldestCopy });
+            if (!vm.Records.Select(r => r.Id).SequenceEqual(["tie-b", "tie-e", "tie-d", "tie-a"]) ||
+                !vm.Records.Select(r => r.Id).SequenceEqual(expectedFavOldest.Select(r => r.Id)))
+                throw new InvalidOperationException("Favorites OldestCopy did not keep pinned items on top or misordered tied timestamps.");
+            report.Add("PASS: OldestCopy matches HistoryOrdering on tied timestamps and keeps pinned favorites on top");
+        }
     }
 
     private static async Task CheckLifecycleLogAsync(string root, List<string> report)
@@ -642,5 +920,149 @@ internal static class PreviewControlsScenario
                 throw new InvalidOperationException("Background capture lightweight preview / full-text store verification failed.");
         }
         report.Add("PASS: background startup capture verification matches lightweight preview and validates full text via Store.FindAsync");
+
+        // P2-04: partial search-connection read failures must keep Records synchronized with _index across incremental inserts and reloads.
+        var partialReadRoot = Path.Combine(root, "partial-read-sync");
+        using (var vm = new MainViewModel(dispatcher, partialReadRoot))
+        {
+            await vm.InitializeAsync();
+            await vm.UpdateSettingsAsync(s => s with { RecentSort = HistorySortMode.Content });
+            var prefix = new string('f', 600);
+            await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText(prefix + "Z")!));
+            var partialIdZ = vm.Records.Single().Id;
+
+            var initialSearchReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnInitialSearch(object? _, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName == nameof(MainViewModel.AppliedSearch) && vm.AppliedSearch == "ffff")
+                    initialSearchReady.TrySetResult();
+            }
+            vm.PropertyChanged += OnInitialSearch;
+            try
+            {
+                vm.Search = "ffff";
+                await initialSearchReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally { vm.PropertyChanged -= OnInitialSearch; }
+
+            if ((await vm.Store.LoadAsync()).Count != 1 || vm.HistoryStateForTest.IndexCountForTest != 1 || vm.Records.Count != 1)
+                throw new InvalidOperationException("Initial content-sort search state did not start with DB=1, index=1, visible=1.");
+
+            var phase2Errors = 0;
+            var phase2SearchErrorReported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var watchingPhase2 = false;
+            void OnPartialReadNotice(string _, bool error)
+            {
+                if (watchingPhase2 && error && Interlocked.Increment(ref phase2Errors) >= 2)
+                    phase2SearchErrorReported.TrySetResult();
+            }
+            vm.Notice += OnPartialReadNotice;
+            vm.HistoryStateForTest.LoadTextsOverrideForTest = (_, _) =>
+                Task.FromException<Dictionary<string, string?>>(new IOException("simulated search read failure"));
+            vm.Store.SearchRowVisitedForTest = () => throw new IOException("simulated search read failure");
+            try
+            {
+                // Phase 1: incremental colliding insert while search read connection fails.
+                await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText(prefix + "A")!));
+                if ((await vm.Store.LoadAsync()).Count != 2 || vm.HistoryStateForTest.IndexCountForTest != 2
+                    || vm.Records.Count != 2 || !vm.HistoryStateForTest.IsCurrent)
+                    throw new InvalidOperationException($"Incremental colliding insert under read failure desynced view (index={vm.HistoryStateForTest.IndexCountForTest}, visible={vm.Records.Count}, current={vm.HistoryStateForTest.IsCurrent}).");
+
+                // Phase 2: force stale-revision reload while both sort-rank and search reads fail persistently.
+                await vm.Store.TouchChangeAsync(partialIdZ);
+                watchingPhase2 = true;
+                await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText(prefix + "B")!));
+                await phase2SearchErrorReported.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                if ((await vm.Store.LoadAsync()).Count != 3 || vm.HistoryStateForTest.IndexCountForTest != 3
+                    || vm.Records.Count != 3 || !vm.HistoryStateForTest.IsCurrent)
+                    throw new InvalidOperationException($"Stale-revision reload under persistent read failure desynced view (index={vm.HistoryStateForTest.IndexCountForTest}, visible={vm.Records.Count}, current={vm.HistoryStateForTest.IsCurrent}).");
+            }
+            finally
+            {
+                vm.Notice -= OnPartialReadNotice;
+                vm.HistoryStateForTest.LoadTextsOverrideForTest = null;
+                vm.Store.SearchRowVisitedForTest = null;
+            }
+
+            // Phase 3: clear failures, reload, and verify exact full-text A, B, Z ordering without retaining Record.Text.
+            var recoveredSearch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnRecoveredSearch(object? _, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName == nameof(MainViewModel.AppliedSearch) && vm.AppliedSearch == "ffff")
+                    recoveredSearch.TrySetResult();
+            }
+            vm.PropertyChanged += OnRecoveredSearch;
+            try
+            {
+                await vm.InitializeAsync();
+                await recoveredSearch.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally { vm.PropertyChanged -= OnRecoveredSearch; }
+
+            var saved = await vm.Store.LoadAsync();
+            var partialIdA = saved.Single(r => r.Text == prefix + "A").Id;
+            var partialIdB = saved.Single(r => r.Text == prefix + "B").Id;
+            if (saved.Count != 3 || vm.HistoryStateForTest.IndexCountForTest != 3 || vm.Records.Count != 3
+                || !vm.Records.Select(r => r.Id).SequenceEqual([partialIdA, partialIdB, partialIdZ])
+                || vm.Records.Any(r => r.Record.Text is not null))
+                throw new InvalidOperationException("Recovery after search read failure did not restore full-text A, B, Z ordering.");
+        }
+        report.Add("PASS: partial search-connection read failures keep Records synchronized with _index across incremental inserts and reloads");
+
+        // P2-05: deferred quick-paste and main copy updates must preserve concurrent favorite/pin edits.
+        var deferredMetaRoot = Path.Combine(root, "deferred-paste-metadata");
+        using (var vm = new MainViewModel(dispatcher, deferredMetaRoot))
+        {
+            await vm.InitializeAsync();
+            await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText("older")!));
+            await vm.SaveCaptureForTestAsync(new ClipboardCapture(ClipboardFormats.FromText("newer")!));
+            vm.ClipboardForTest.ClipboardWriterForTest = _ => true;
+            vm.ClipboardForTest.SequenceProviderForTest = () => 77;
+
+            var olderVm = vm.Records.Single(r => r.Preview == "older");
+            var olderId = olderVm.Id;
+            var copyResult = await vm.CopyForPasteAsync(olderId, () => true);
+            if (!copyResult.Copied)
+                throw new InvalidOperationException("CopyForPasteAsync failed under headless test clipboard writer.");
+
+            await vm.FavoriteAsync(olderVm);
+            await vm.PinAsync(olderVm);
+            if (!olderVm.Record.IsFavorite || !olderVm.Record.IsPinned)
+                throw new InvalidOperationException("Favorite and pin did not apply before RecordPasteCopyAsync.");
+
+            await vm.RecordPasteCopyAsync(olderId);
+            if (!olderVm.Record.IsFavorite || !olderVm.Record.IsPinned
+                || await vm.Store.FindAsync(olderId) is not { IsFavorite: true, IsPinned: true }
+                || !vm.HistoryStateForTest.IsCurrent || vm.Records[0].Id != olderId)
+                throw new InvalidOperationException("RecordPasteCopyAsync overwrote favorite/pin metadata or failed to reorder.");
+
+            // Overlapping main copy deferral + quick paste deferral + concurrent favorite edit.
+            var newerVm = vm.Records.Single(r => r.Preview == "newer");
+            var newerId = newerVm.Id;
+            await vm.CopyForTestAsync(newerVm, copied: true);
+            var overlapPaste = await vm.CopyForPasteAsync(newerId, () => true);
+            if (!overlapPaste.Copied)
+                throw new InvalidOperationException("Overlapping CopyForPasteAsync failed.");
+            await vm.FavoriteAsync(newerVm);
+
+            var overlapApplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnOverlapApplied(HistoryChange change)
+            {
+                if (change.Updated?.Id == newerId) overlapApplied.TrySetResult();
+            }
+            vm.HistoryChanged += OnOverlapApplied;
+            try
+            {
+                await vm.RecordPasteCopyAsync(newerId);
+                await overlapApplied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally { vm.HistoryChanged -= OnOverlapApplied; }
+
+            if (!newerVm.Record.IsFavorite
+                || await vm.Store.FindAsync(newerId) is not { IsFavorite: true }
+                || !vm.HistoryStateForTest.IsCurrent || vm.Records[0].Id != newerId)
+                throw new InvalidOperationException("Overlapping main copy and quick paste deferrals overwrote favorite state.");
+        }
+        report.Add("PASS: deferred quick-paste and main copy updates preserve concurrent favorite and pin changes");
     }
 }
